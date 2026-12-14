@@ -1,0 +1,204 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isShopOwner() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'sanjaybhiyania@gmail.com' ||
+        request.auth.uid == 'RrsjBaGiANUhXFk5VCDacMIuNhq2' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSafeFileUrl(url) {
+      return url == '' ||
+        url.matches('^/api/files/[a-zA-Z0-9_\\-]+\\?token=[a-zA-Z0-9_\\-]+$') ||
+        url.matches('^https://firebasestorage\\.googleapis\\.com/.+$');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidOrderBase(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 20 &&
+        data.orderNumber.matches('^SQP-[0-9]{4,8}$') &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileUrl is string && data.fileUrl.size() <= 500 && isSafeFileUrl(data.fileUrl) &&
+        data.fileId is string && data.fileId.size() <= 128 && data.fileId.matches('^[a-zA-Z0-9_\\-]*$') &&
+        data.fileMimeType is string && data.fileMimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] &&
+        data.pages is int && data.pages >= 1 && data.pages <= 500 &&
+        data.copies is int && data.copies >= 1 && data.copies <= 200 &&
+        data.color is bool &&
+        data.total is number && data.total >= 1 && data.total <= 200000 &&
+        data.payMethod is string && data.payMethod in ['UPI', 'CASH'] &&
+        data.status is string && data.status in ['new', 'printed'] &&
+        data.fileDeleted is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOrderCreate(data) {
+      return data.keys().hasAll([
+          'name', 'orderNumber', 'fileName', 'fileUrl', 'fileId',
+          'fileMimeType', 'pages', 'copies', 'color', 'total',
+          'payMethod', 'status', 'fileDeleted', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'orderNumber', 'fileName', 'fileUrl', 'fileId',
+          'fileMimeType', 'pages', 'copies', 'color', 'total',
+          'payMethod', 'status', 'fileDeleted', 'createdAt'
+        ]) &&
+        isValidOrderBase(data) &&
+        data.fileUrl.size() >= 1 &&
+        data.fileId.size() >= 1 &&
+        data.status == 'new' &&
+        data.fileDeleted == false &&
+        data.createdAt == request.time;
+    }
+
+    function isValidOrderUpdate(data) {
+      return data.keys().hasAll([
+          'name', 'orderNumber', 'fileName', 'fileUrl', 'fileId',
+          'fileMimeType', 'pages', 'copies', 'color', 'total',
+          'payMethod', 'status', 'fileDeleted', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'orderNumber', 'fileName', 'fileUrl', 'fileId',
+          'fileMimeType', 'pages', 'copies', 'color', 'total',
+          'payMethod', 'status', 'fileDeleted', 'createdAt', 'printedAt'
+        ]) &&
+        isValidOrderBase(data) &&
+        (!('printedAt' in data) || data.printedAt is timestamp);
+    }
+
+    function isValidPublicShopConfig(data) {
+      return data.keys().hasAll(['shopName', 'bwRate', 'colorRate', 'upiId', 'updatedAt']) &&
+        data.keys().hasOnly(['shopName', 'bwRate', 'colorRate', 'upiId', 'updatedAt']) &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 100 &&
+        data.bwRate is number && data.bwRate >= 1 && data.bwRate <= 500 &&
+        data.colorRate is number && data.colorRate >= 1 && data.colorRate <= 500 &&
+        data.upiId is string && data.upiId.size() <= 100 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidPrivateShopConfig(data) {
+      return data.keys().hasAll(['pinHash', 'ownerUid', 'updatedAt']) &&
+        data.keys().hasOnly(['pinHash', 'ownerUid', 'updatedAt']) &&
+        data.pinHash is string && data.pinHash.size() == 64 && data.pinHash.matches('^[a-f0-9]{64}$') &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    // --- Collection: orders ---
+    match /orders/{orderId} {
+      // Customers can submit print orders directly without login
+      allow create: if isValidId(orderId) && isValidOrderCreate(incoming());
+
+      // Only the signed-in, verified shop owner can read, update, or delete orders
+      allow get: if isVerifiedUser() && isValidId(orderId) && isShopOwner();
+      allow list: if isShopOwner();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidOrderUpdate(incoming()) &&
+        isShopOwner() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().orderNumber == existing().orderNumber &&
+        incoming().name == existing().name &&
+        incoming().fileName == existing().fileName &&
+        incoming().fileMimeType == existing().fileMimeType &&
+        incoming().pages == existing().pages &&
+        incoming().copies == existing().copies &&
+        incoming().color == existing().color &&
+        incoming().total == existing().total &&
+        incoming().payMethod == existing().payMethod && (
+          // Action 1: Mark order as printed and remove file reference for privacy
+          (
+            existing().status == 'new' &&
+            incoming().status == 'printed' &&
+            incoming().fileDeleted == true &&
+            incoming().fileUrl == '' &&
+            incoming().fileId == '' &&
+            incoming().printedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fileDeleted', 'fileUrl', 'fileId', 'printedAt'])
+          ) ||
+          // Action 2: 24-hour privacy cleanup of unprinted order file
+          (
+            existing().fileDeleted == false &&
+            incoming().fileDeleted == true &&
+            incoming().fileUrl == '' &&
+            incoming().fileId == '' &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fileDeleted', 'fileUrl', 'fileId'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(orderId) && isShopOwner();
+    }
+
+    // --- Collection: shopConfig (Split Public / Private) ---
+    match /shopConfig/public {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidPublicShopConfig(incoming()) && isShopOwner();
+      allow update: if isVerifiedUser() && isValidPublicShopConfig(incoming()) && isShopOwner() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'bwRate', 'colorRate', 'upiId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /shopConfig/private {
+      allow get: if isVerifiedUser() && isShopOwner();
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidPrivateShopConfig(incoming()) && isShopOwner();
+      allow update: if isVerifiedUser() && isValidPrivateShopConfig(incoming()) && isShopOwner() &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    function isPrimaryOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'sanjaybhiyania@gmail.com';
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['role', 'addedBy', 'createdAt']) &&
+        data.keys().hasOnly(['role', 'addedBy', 'createdAt']) &&
+        data.role == 'owner' &&
+        data.addedBy is string && data.addedBy == request.auth.uid &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // --- Collection: admins ---
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (request.auth.uid == adminUid || isShopOwner());
+      allow list: if isPrimaryOwner();
+      allow create: if isPrimaryOwner() && isValidId(adminUid) && isValidAdminDoc(incoming());
+      allow update: if false;
+      allow delete: if isPrimaryOwner() && isValidId(adminUid);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Smart QR Print",
+  "description": "प्रिंट और CSC शॉप के लिए स्मार्ट QR प्रिंट सिस्टम — मोबाइल से बिना लॉगिन दस्तावेज़ अपलोड, स्मार्ट ID मेकर, UPI भुगतान और लाइव प्रिंट क्यू।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

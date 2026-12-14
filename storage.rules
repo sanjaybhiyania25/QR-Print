@@ -1,0 +1,37 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isShopOwner() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true && (
+          request.auth.token.email == 'sanjaybhiyania@gmail.com' ||
+          request.auth.uid == 'RrsjBaGiANUhXFk5VCDacMIuNhq2'
+        );
+    }
+
+    // Customer print uploads: customers can create (<= 20 MB, image or PDF only);
+    // only verified shop owners can delete after printing or 24h expiry.
+    // Note: Firebase getDownloadURL() uses a per-file secret download token so
+    // the shop dashboard can open/print the uploaded file directly.
+    match /print_uploads/{fileId} {
+      allow create: if fileId.matches('^sqp_[a-zA-Z0-9_\\-]{8,64}$') &&
+        request.resource.size <= 20 * 1024 * 1024 &&
+        request.resource.contentType in [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'application/pdf'
+        ];
+      allow get: if isShopOwner();
+      allow list: if false;
+      allow update: if false;
+      allow delete: if isShopOwner();
+    }
+  }
+}

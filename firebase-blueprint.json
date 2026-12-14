@@ -1,0 +1,217 @@
+{
+  "entities": {
+    "PrintOrder": {
+      "title": "PrintOrder",
+      "description": "A customer print job submitted via the QR Print page.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Customer display name",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "orderNumber": {
+          "type": "string",
+          "description": "Unique readable order code e.g. SQP-4821",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^SQP-[0-9]{4,8}$"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original uploaded file name",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "fileUrl": {
+          "type": "string",
+          "description": "URL to open or print the uploaded file; cleared to empty string after printing or 24h expiry",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "fileId": {
+          "type": "string",
+          "description": "Storage identifier for file deletion; cleared after deletion",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "fileMimeType": {
+          "type": "string",
+          "description": "MIME type of uploaded print document",
+          "enum": [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "application/pdf"
+          ]
+        },
+        "pages": {
+          "type": "integer",
+          "description": "Number of pages to print (1 to 500)"
+        },
+        "copies": {
+          "type": "integer",
+          "description": "Number of copies (1 to 200)"
+        },
+        "color": {
+          "type": "boolean",
+          "description": "True for color print, false for black and white"
+        },
+        "total": {
+          "type": "number",
+          "description": "Calculated total price in INR"
+        },
+        "payMethod": {
+          "type": "string",
+          "description": "Selected payment method",
+          "enum": ["UPI", "CASH"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Order workflow state",
+          "enum": ["new", "printed"]
+        },
+        "fileDeleted": {
+          "type": "boolean",
+          "description": "Whether the customer file has been permanently deleted for privacy"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was submitted"
+        },
+        "printedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when shop owner marked the order printed"
+        }
+      },
+      "required": [
+        "name",
+        "orderNumber",
+        "fileName",
+        "fileUrl",
+        "fileId",
+        "fileMimeType",
+        "pages",
+        "copies",
+        "color",
+        "total",
+        "payMethod",
+        "status",
+        "fileDeleted",
+        "createdAt"
+      ]
+    },
+    "ShopPublicConfig": {
+      "title": "ShopPublicConfig",
+      "description": "Publicly readable shop name, page printing rates, and UPI payment handle.",
+      "type": "object",
+      "properties": {
+        "shopName": {
+          "type": "string",
+          "description": "Print shop or CSC name",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "bwRate": {
+          "type": "number",
+          "description": "Black and white print rate per page in INR"
+        },
+        "colorRate": {
+          "type": "number",
+          "description": "Color print rate per page in INR"
+        },
+        "upiId": {
+          "type": "string",
+          "description": "Shop UPI ID for customer payments",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": [
+        "shopName",
+        "bwRate",
+        "colorRate",
+        "upiId",
+        "updatedAt"
+      ]
+    },
+    "ShopPrivateConfig": {
+      "title": "ShopPrivateConfig",
+      "description": "Owner-only shop security configuration including hashed dashboard PIN.",
+      "type": "object",
+      "properties": {
+        "pinHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of the owner dashboard PIN",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the shop owner",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last PIN update"
+        }
+      },
+      "required": [
+        "pinHash",
+        "ownerUid",
+        "updatedAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted shop operator document allowing dashboard access.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["owner"]
+        },
+        "addedBy": {
+          "type": "string",
+          "description": "UID of primary shop owner who authorized this operator"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when operator was authorized"
+        }
+      },
+      "required": ["role", "addedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PrintOrder" },
+      "description": "Live print order queue; customers create orders without login, signed-in shop owner reads, updates, and deletes."
+    },
+    "/shopConfig/public": {
+      "schema": { "$ref": "#/entities/ShopPublicConfig" },
+      "description": "Public shop rates and UPI ID readable by customers on /print and editable by signed-in shop owner."
+    },
+    "/shopConfig/private": {
+      "schema": { "$ref": "#/entities/ShopPrivateConfig" },
+      "description": "Private owner PIN hash isolated from public customer reads."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Allowlist of authorized shop owner UIDs."
+    }
+  }
+}
