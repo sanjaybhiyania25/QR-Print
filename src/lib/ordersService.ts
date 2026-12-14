@@ -168,23 +168,50 @@ export async function ensureInitialPrivatePin(defaultPin: string): Promise<strin
   return pinHash;
 }
 
-let expressBackendAvailable: boolean | null = null;
+type UploadBackendMode = 'express' | 'netlify' | 'firebase';
 
-async function hasExpressBackend(): Promise<boolean> {
-  if (expressBackendAvailable !== null) return expressBackendAvailable;
+let detectedBackend: UploadBackendMode | null = null;
+
+export function normalizeUploadMime(
+  file: File,
+): UploadResult['mimeType'] | null {
+  const lower = (file.type || '').toLowerCase().trim();
+  if (lower === 'image/jpg' || lower === 'image/jpeg') return 'image/jpeg';
+  if (lower === 'image/png') return 'image/png';
+  if (lower === 'image/webp') return 'image/webp';
+  if (lower === 'application/pdf') return 'application/pdf';
+
+  const ext = (file.name || '').toLowerCase().split('.').pop() || '';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'pdf') return 'application/pdf';
+  return null;
+}
+
+async function detectUploadBackend(): Promise<UploadBackendMode> {
+  if (detectedBackend !== null) return detectedBackend;
   try {
     const res = await fetch('/api/health', {method: 'GET', cache: 'no-store'});
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/json')) {
-      expressBackendAvailable = false;
-      return false;
+      detectedBackend = 'firebase';
+      return 'firebase';
     }
     const data = (await res.json()) as {ok?: boolean; backend?: string};
-    expressBackendAvailable = Boolean(data.ok && data.backend === 'express');
-    return expressBackendAvailable;
+    if (data.ok && data.backend === 'express') {
+      detectedBackend = 'express';
+      return 'express';
+    }
+    if (data.ok && data.backend === 'netlify') {
+      detectedBackend = 'netlify';
+      return 'netlify';
+    }
+    detectedBackend = 'firebase';
+    return 'firebase';
   } catch {
-    expressBackendAvailable = false;
-    return false;
+    detectedBackend = 'firebase';
+    return 'firebase';
   }
 }
 
@@ -197,7 +224,7 @@ function generateStorageFileId(): string {
   return `sqp_${hex}`;
 }
 
-function uploadViaExpress(
+function uploadViaDirectApi(
   file: File,
   onProgress?: (percent: number) => void,
 ): Promise<UploadResult> {
@@ -242,8 +269,83 @@ function uploadViaExpress(
   });
 }
 
+async function uploadViaChunkedNetlify(
+  file: File,
+  mimeType: UploadResult['mimeType'],
+  onProgress?: (percent: number) => void,
+): Promise<UploadResult> {
+  const CHUNK_SIZE = 2.5 * 1024 * 1024; // 2.5 MB safely below Netlify 6 MB limit
+  const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+
+  const initRes = await fetch('/api/upload-init', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      fileName: file.name,
+      mimeType,
+      size: file.size,
+      totalChunks,
+    }),
+  });
+
+  if (!initRes.ok) {
+    const errBody = (await initRes.json().catch(() => ({}))) as {error?: string};
+    throw new Error(errBody.error || 'फ़ाइल अपलोड शुरू करने में समस्या आई।');
+  }
+
+  const initData = (await initRes.json()) as {
+    fileId: string;
+    token: string;
+  };
+
+  for (let idx = 0; idx < totalChunks; idx++) {
+    const start = idx * CHUNK_SIZE;
+    const end = Math.min(file.size, start + CHUNK_SIZE);
+    const slice = file.slice(start, end);
+
+    const chunkRes = await fetch(
+      `/api/upload-chunk?fileId=${encodeURIComponent(initData.fileId)}&token=${encodeURIComponent(initData.token)}&index=${idx}`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/octet-stream'},
+        body: slice,
+      },
+    );
+
+    if (!chunkRes.ok) {
+      const errBody = (await chunkRes.json().catch(() => ({}))) as {
+        error?: string;
+      };
+      throw new Error(errBody.error || 'फ़ाइल अपलोड के दौरान त्रुटि हुई।');
+    }
+
+    onProgress?.(Math.min(95, Math.round(((idx + 1) / totalChunks) * 95)));
+  }
+
+  const completeRes = await fetch('/api/upload-complete', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      fileId: initData.fileId,
+      token: initData.token,
+    }),
+  });
+
+  if (!completeRes.ok) {
+    const errBody = (await completeRes.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    throw new Error(errBody.error || 'फ़ाइल अपलोड पूरा करने में त्रुटि हुई।');
+  }
+
+  const result = (await completeRes.json()) as UploadResult;
+  onProgress?.(100);
+  return result;
+}
+
 function uploadViaFirebaseStorage(
   file: File,
+  mimeType: UploadResult['mimeType'],
   onProgress?: (percent: number) => void,
 ): Promise<UploadResult> {
   return new Promise((resolve, reject) => {
@@ -253,7 +355,7 @@ function uploadViaFirebaseStorage(
       .slice(0, 160);
     const storageRef = ref(storage, `print_uploads/${fileId}`);
     const task = uploadBytesResumable(storageRef, file, {
-      contentType: file.type,
+      contentType: mimeType,
       customMetadata: {originalName: safeName},
     });
 
@@ -279,7 +381,7 @@ function uploadViaFirebaseStorage(
             fileId,
             fileUrl,
             fileName: safeName,
-            mimeType: file.type as UploadResult['mimeType'],
+            mimeType,
             size: file.size,
           });
         } catch (err) {
@@ -298,11 +400,23 @@ export async function uploadCustomerFile(
     throw new Error('फ़ाइल 20 MB से बड़ी है। कृपया छोटी फ़ाइल चुनें।');
   }
 
-  const useExpress = await hasExpressBackend();
-  if (useExpress) {
-    return uploadViaExpress(file, onProgress);
+  const mimeType = normalizeUploadMime(file);
+  if (!mimeType) {
+    throw new Error('केवल JPG, PNG, WebP फ़ोटो या PDF फ़ाइल ही अपलोड करें।');
   }
-  return uploadViaFirebaseStorage(file, onProgress);
+
+  const backend = await detectUploadBackend();
+  if (backend === 'express') {
+    return uploadViaDirectApi(file, onProgress);
+  }
+  if (backend === 'netlify') {
+    const DIRECT_LIMIT_BYTES = 3.5 * 1024 * 1024;
+    if (file.size <= DIRECT_LIMIT_BYTES) {
+      return uploadViaDirectApi(file, onProgress);
+    }
+    return uploadViaChunkedNetlify(file, mimeType, onProgress);
+  }
+  return uploadViaFirebaseStorage(file, mimeType, onProgress);
 }
 
 export interface CreateOrderInput {
@@ -423,8 +537,9 @@ export async function cleanupExpiredUnprintedOrders(
   const now = Date.now();
   let cleaned = 0;
 
-  // Trigger Express server-side disk sweep only when Express backend is running
-  if (await hasExpressBackend()) {
+  // Trigger server-side/Netlify Blobs sweep when API backend is active
+  const backend = await detectUploadBackend();
+  if (backend === 'express' || backend === 'netlify') {
     try {
       const idToken = await auth.currentUser.getIdToken();
       await fetch('/api/files/cleanup', {

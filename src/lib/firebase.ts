@@ -180,8 +180,19 @@ export function getFriendlyHindiError(error: unknown): string {
       typeof window !== 'undefined' ? window.location.hostname : 'आपका डोमेन';
     return `यह डोमेन (${host}) Firebase में अधिकृत नहीं है। कृपया Firebase Console → Authentication → Settings → Authorized domains में "${host}" जोड़ें।`;
   }
-  if (lower.includes('storage/unauthorized')) {
-    return 'फ़ाइल अपलोड की अनुमति नहीं मिली। कृपया Firebase Console → Storage में Storage चालू करें और storage.rules प्रकाशित करें।';
+  if (
+    lower.includes('storage/unauthorized') ||
+    lower.includes('storage/unauthenticated')
+  ) {
+    return 'फ़ाइल अपलोड की अनुमति नहीं मिली। कृपया Firebase Storage नियम जाँचें या साइट पुनः डिप्लॉय करें।';
+  }
+  if (
+    lower.includes('storage/bucket-not-found') ||
+    lower.includes('storage/project-not-found') ||
+    lower.includes('storage/retry-limit-exceeded') ||
+    lower.includes('storage/unknown')
+  ) {
+    return 'फ़ाइल स्टोरेज सेवा से कनेक्शन नहीं हो सका। कृपया साइट को पुनः डिप्लॉय करके दोबारा प्रयास करें।';
   }
   if (lower.includes('popup-closed-by-user')) {
     return 'लॉग-इन विंडो बंद हो गई। कृपया दोबारा साइन-इन करें।';

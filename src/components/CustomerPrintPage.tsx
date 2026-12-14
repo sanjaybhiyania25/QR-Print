@@ -26,11 +26,11 @@ import {
 } from '../lib/imageTools';
 import {
   getPublicShopConfig,
+  normalizeUploadMime,
   submitPrintOrder,
   uploadCustomerFile,
 } from '../lib/ordersService';
 import {
-  ALLOWED_UPLOAD_MIMES,
   DEFAULT_SHOP_CONFIG,
   MAX_UPLOAD_BYTES,
   type PaymentMethod,
@@ -178,16 +178,13 @@ export function CustomerPrintPage({
       setError('फ़ाइल 20 MB से बड़ी है। कृपया 20 MB से छोटी फ़ाइल चुनें।');
       return;
     }
-    if (
-      !ALLOWED_UPLOAD_MIMES.includes(
-        file.type as (typeof ALLOWED_UPLOAD_MIMES)[number],
-      )
-    ) {
+    const normalizedMime = normalizeUploadMime(file);
+    if (!normalizedMime) {
       setError('कृपया केवल JPG, PNG, WebP फ़ोटो या PDF फ़ाइल चुनें।');
       return;
     }
     setRawFile(file);
-    if (file.type.startsWith('image/')) {
+    if (normalizedMime.startsWith('image/')) {
       setPages(1);
     }
   };
