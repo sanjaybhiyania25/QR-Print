@@ -68,7 +68,6 @@ interface ShopDashboardProps {
   authReady: boolean;
   darkMode: boolean;
   onToggleDark: () => void;
-  onNavigate: (path: string) => void;
 }
 
 type DashboardTab = 'queue' | 'poster' | 'settings';
@@ -81,7 +80,6 @@ export function ShopDashboard({
   authReady,
   darkMode,
   onToggleDark,
-  onNavigate,
 }: ShopDashboardProps) {
   const [activeTab, setActiveTab] = useState<DashboardTab>('queue');
   const [filter, setFilter] = useState<QueueFilter>('all');
@@ -497,19 +495,12 @@ export function ShopDashboard({
               >
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/print')}
-                className="px-4 h-10 rounded-xl border border-stone-300 dark:border-stone-700 text-sm font-semibold text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                ग्राहक पेज (/print)
-              </button>
             </div>
           </div>
         </header>
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-          <OwnerAuthCard onNavigatePrint={() => onNavigate('/print')} />
+          <OwnerAuthCard />
         </main>
       </div>
     );
@@ -808,14 +799,6 @@ export function ShopDashboard({
             >
               <span>सेटिंग्स</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('/print')}
-              className="hidden md:inline-flex h-16 items-center gap-1.5 border-b-2 border-transparent text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 transition-colors whitespace-nowrap shrink-0"
-            >
-              <span>ग्राहक पेज</span>
-            </button>
           </nav>
 
           {/* Zone 3: Primary action + utility controls */}
@@ -1023,21 +1006,11 @@ export function ShopDashboard({
                       ? 'अभी कोई प्रिंट ऑर्डर नहीं आया है'
                       : 'इस फ़िल्टर में कोई ऑर्डर नहीं मिला'}
                   </h2>
-                  <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto mb-5">
+                  <p className="text-sm text-stone-500 dark:text-stone-400 max-w-md mx-auto">
                     {orders.length === 0
                       ? 'दाईं ओर दिया गया QR कोड ग्राहकों को स्कैन कराएँ। जैसे ही कोई ग्राहक फ़ाइल भेजेगा, यहाँ लाइव ऑर्डर और बीप अलर्ट आएगा।'
                       : 'कृपया खोज शब्द बदलें या "सभी" टैब चुनें।'}
                   </p>
-                  {orders.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('/print')}
-                      className="inline-flex items-center gap-2 px-5 h-11 rounded-xl bg-[#f26b1d] hover:bg-[#dc5b10] text-white text-sm font-semibold transition-colors"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                      टेस्ट ऑर्डर भेजने के लिए ग्राहक पेज खोलें
-                    </button>
-                  )}
                 </div>
               ) : (
                 <div className="space-y-3.5">
@@ -1220,29 +1193,18 @@ export function ShopDashboard({
                     {posterBusy ? 'पोस्टर बन रहा है...' : 'QR पोस्टर डाउनलोड करें'}
                   </button>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={handleCopyPrintUrl}
-                      className="h-10 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      {copiedUrl ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      {copiedUrl ? 'कॉपी हुआ' : 'लिंक कॉपी'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('/print')}
-                      className="h-10 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      /print खोलें
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyPrintUrl}
+                    className="w-full h-10 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    {copiedUrl ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copiedUrl ? 'QR लिंक कॉपी हुआ' : 'QR लिंक कॉपी करें'}
+                  </button>
                 </div>
               </div>
 

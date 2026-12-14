@@ -18,10 +18,6 @@ import {
   signUpShopOwnerWithEmail,
 } from '../lib/firebase';
 
-interface OwnerAuthCardProps {
-  onNavigatePrint: () => void;
-}
-
 type AuthMode = 'login' | 'signup';
 
 function GoogleLogoSvg() {
@@ -47,7 +43,7 @@ function GoogleLogoSvg() {
   );
 }
 
-export function OwnerAuthCard({onNavigatePrint}: OwnerAuthCardProps) {
+export function OwnerAuthCard() {
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -362,17 +358,6 @@ export function OwnerAuthCard({onNavigatePrint}: OwnerAuthCardProps) {
           )}
         </button>
       </form>
-
-      <div className="mt-6 pt-5 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between gap-4 text-xs text-stone-500 dark:text-stone-400">
-        <span>ग्राहकों के लिए लॉग-इन ज़रूरी नहीं है</span>
-        <button
-          type="button"
-          onClick={onNavigatePrint}
-          className="font-semibold text-[#f26b1d] hover:underline whitespace-nowrap"
-        >
-          प्रिंट पेज खोलें →
-        </button>
-      </div>
     </div>
   );
 }

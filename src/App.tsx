@@ -80,7 +80,6 @@ export default function App() {
           authReady={authReady}
           darkMode={darkMode}
           onToggleDark={() => setDarkMode((d) => !d)}
-          onNavigate={navigate}
         />
       )}
     </ErrorBoundary>
