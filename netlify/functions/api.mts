@@ -13,6 +13,7 @@ const MAX_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB per chunk
 const MAX_CHUNKS = 10;
 const FILE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const SAFE_ID_REGEX = /^sqp_[a-zA-Z0-9_-]{8,64}$/;
+const SAFE_SHOP_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const ALLOWED_MIMES = new Set([
   'image/jpeg',
@@ -23,6 +24,7 @@ const ALLOWED_MIMES = new Set([
 
 interface StoredBlobMeta {
   fileId: string;
+  shopId?: string;
   token: string;
   originalName: string;
   mimeType: string;
@@ -78,10 +80,10 @@ function timingSafeTokenMatch(expected: string, provided: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-async function verifyOwnerToken(authHeader: string | null): Promise<boolean> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+async function verifyOwnerToken(authHeader: string | null): Promise<string | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
-  if (!idToken || !firebaseConfig.apiKey) return false;
+  if (!idToken || !firebaseConfig.apiKey) return null;
 
   try {
     const res = await fetch(
@@ -92,14 +94,17 @@ async function verifyOwnerToken(authHeader: string | null): Promise<boolean> {
         body: JSON.stringify({idToken}),
       },
     );
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const data = (await res.json()) as {
       users?: Array<{localId?: string; email?: string; emailVerified?: boolean}>;
     };
     const user = data.users?.[0];
-    return Boolean(user && user.localId && user.emailVerified);
+    if (user && user.localId && user.emailVerified) {
+      return user.localId;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -178,8 +183,15 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       const originalName = sanitizeFileName(entry.name, mimeType);
       const buffer = await entry.arrayBuffer();
 
+      const rawShopId =
+        typeof formData.get('shopId') === 'string'
+          ? String(formData.get('shopId')).trim()
+          : (url.searchParams.get('shopId') || '').trim();
+      const shopId = SAFE_SHOP_ID_REGEX.test(rawShopId) ? rawShopId : undefined;
+
       const meta: StoredBlobMeta = {
         fileId,
+        ...(shopId ? {shopId} : {}),
         token,
         originalName,
         mimeType,
@@ -207,6 +219,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     // 3a. Chunked upload init (for large PDFs 3.5 MB – 20 MB)
     if (req.method === 'POST' && pathname === '/api/upload-init') {
       const body = (await req.json()) as {
+        shopId?: string;
         fileName?: string;
         mimeType?: string;
         size?: number;
@@ -215,6 +228,8 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       const size = Number(body.size ?? 0);
       const totalChunks = Math.round(Number(body.totalChunks ?? 0));
       const mimeType = normalizeMime(body.mimeType ?? '', body.fileName ?? '');
+      const rawShopId = typeof body.shopId === 'string' ? body.shopId.trim() : '';
+      const shopId = SAFE_SHOP_ID_REGEX.test(rawShopId) ? rawShopId : undefined;
 
       if (!mimeType) {
         return jsonResponse(
@@ -238,6 +253,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
 
       const meta: StoredBlobMeta = {
         fileId,
+        ...(shopId ? {shopId} : {}),
         token,
         originalName,
         mimeType,
@@ -322,8 +338,8 @@ export default async (req: Request, _context: Context): Promise<Response> => {
 
     // 4. 24-hour expired blob cleanup (owner only)
     if (req.method === 'POST' && pathname === '/api/files/cleanup') {
-      const isOwner = await verifyOwnerToken(req.headers.get('authorization'));
-      if (!isOwner) {
+      const ownerUid = await verifyOwnerToken(req.headers.get('authorization'));
+      if (!ownerUid) {
         return jsonResponse(
           {error: 'केवल लॉग-इन दुकान मालिक ही क्लीनअप चला सकते हैं।'},
           401,
@@ -354,14 +370,23 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       }
 
       if (req.method === 'DELETE') {
-        const isOwner = await verifyOwnerToken(req.headers.get('authorization'));
-        if (!isOwner) {
+        const ownerUid = await verifyOwnerToken(req.headers.get('authorization'));
+        if (!ownerUid) {
           return jsonResponse(
             {error: 'केवल लॉग-इन दुकान मालिक ही फ़ाइल हटा सकते हैं।'},
             401,
           );
         }
-        const deleted = await deleteBlobAndParts(store, fileId);
+        const meta = (await store.get(`${fileId}_meta`, {
+          type: 'json',
+        })) as StoredBlobMeta | null;
+        if (meta?.shopId && meta.shopId !== ownerUid) {
+          return jsonResponse(
+            {error: 'आप केवल अपनी दुकान की फ़ाइलें ही हटा सकते हैं।'},
+            403,
+          );
+        }
+        const deleted = await deleteBlobAndParts(store, fileId, meta);
         return jsonResponse({deleted});
       }
 

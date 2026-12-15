@@ -10,6 +10,7 @@ import {
   Moon,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -26,6 +27,7 @@ import {
 } from '../lib/imageTools';
 import {
   getPublicShopConfig,
+  isValidShopId,
   normalizeUploadMime,
   submitPrintOrder,
   uploadCustomerFile,
@@ -40,6 +42,7 @@ import {QrCodeCanvas} from './QrCodeCanvas';
 import {SmartIdMaker} from './SmartIdMaker';
 
 interface CustomerPrintPageProps {
+  shopId: string;
   darkMode: boolean;
   onToggleDark: () => void;
   onNavigate: (path: string) => void;
@@ -59,10 +62,14 @@ interface SubmittedReceipt {
 }
 
 export function CustomerPrintPage({
+  shopId,
   darkMode,
   onToggleDark,
   onNavigate,
 }: CustomerPrintPageProps) {
+  const [shopStatus, setShopStatus] = useState<'loading' | 'ready' | 'missing'>(
+    'loading',
+  );
   const [shopConfig, setShopConfig] =
     useState<ShopPublicConfig>(DEFAULT_SHOP_CONFIG);
   const [mode, setMode] = useState<PrintToolMode>('document');
@@ -97,17 +104,37 @@ export function CustomerPrintPage({
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState<SubmittedReceipt | null>(null);
 
-  // Fetch shop rates & UPI config from Firestore (public read, no login)
+  // Fetch this specific shop's rates & UPI config from Firestore (/shops/{shopId})
   useEffect(() => {
-    getPublicShopConfig()
-      .then((cfg) => {
-        setShopConfig(cfg);
-        if (!cfg.upiId) {
-          setPayMethod('CASH');
+    let cancelled = false;
+    const cleanId = shopId.trim();
+    if (!cleanId || !isValidShopId(cleanId)) {
+      setShopStatus('missing');
+      return;
+    }
+
+    setShopStatus('loading');
+    getPublicShopConfig(cleanId)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.exists) {
+          setShopStatus('missing');
+          return;
         }
+        setShopConfig(res.config);
+        setPayMethod(res.config.upiId.trim() ? 'UPI' : 'CASH');
+        setShopStatus('ready');
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {
+        if (!cancelled) {
+          setShopStatus('missing');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shopId]);
 
   // Process image (4G compression + optional Auto Enhance) whenever image or toggle changes
   useEffect(() => {
@@ -211,10 +238,11 @@ export function CustomerPrintPage({
     setUploadProgress(5);
     try {
       const uploaded = await uploadCustomerFile(
+        shopId,
         activeFileToUpload,
         (pct) => setUploadProgress(pct),
       );
-      const {orderNumber} = await submitPrintOrder({
+      const {orderNumber} = await submitPrintOrder(shopId, {
         name: cleanName,
         upload: uploaded,
         pages,
@@ -257,6 +285,61 @@ export function CustomerPrintPage({
     setAutoEnhance(false);
     setError('');
   };
+
+  // --- Loading Shop Info ---
+  if (shopStatus === 'loading') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f8f7f5] dark:bg-[#111317] text-stone-600 dark:text-stone-400 text-sm">
+        दुकान की जानकारी लोड हो रही है...
+      </div>
+    );
+  }
+
+  // --- Missing or Invalid Shop QR Link ---
+  if (shopStatus === 'missing') {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#f8f7f5] dark:bg-[#111317] text-stone-900 dark:text-stone-100">
+        <header className="sticky top-0 z-30 h-14 border-b border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-[#191c22]/95 backdrop-blur-sm">
+          <div className="max-w-5xl mx-auto px-4 h-full flex items-center justify-between gap-4">
+            <span className="text-base font-bold tracking-tight">
+              Smart QR Print
+            </span>
+            <button
+              type="button"
+              onClick={onToggleDark}
+              className="min-h-[40px] min-w-[40px] rounded-xl border border-stone-200 dark:border-stone-700 flex items-center justify-center text-stone-600 dark:text-stone-300"
+              aria-label={darkMode ? 'लाइट मोड' : 'डार्क मोड'}
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22] p-6 sm:p-8 text-center space-y-5">
+            <div className="w-14 h-14 rounded-2xl bg-[#f26b1d]/10 text-[#f26b1d] flex items-center justify-center mx-auto">
+              <QrCode className="w-7 h-7" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-stone-900 dark:text-stone-100">
+                दुकान का सही QR कोड स्कैन करें
+              </h1>
+              <p className="text-sm text-stone-600 dark:text-stone-400 mt-2 leading-relaxed">
+                यह लिंक किसी सक्रिय प्रिंट दुकान से जुड़ा नहीं है। कृपया प्रिंट शॉप काउंटर पर लगा QR कोड अपने फ़ोन कैमरे से स्कैन करें।
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/')}
+              className="w-full h-12 rounded-xl bg-[#f26b1d] hover:bg-[#dc5b10] text-white font-semibold text-sm transition-colors"
+            >
+              शॉप ओनर डैशबोर्ड पर जाएँ
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   // --- Confirmation Screen ("ऑर्डर भेज दिया ✓") ---
   if (receipt) {

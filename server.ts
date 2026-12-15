@@ -10,6 +10,7 @@ const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
 const FILE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+const SAFE_SHOP_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const ALLOWED_MIME_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -24,6 +25,7 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 
 interface StoredFileMeta {
   fileId: string;
+  shopId?: string;
   token: string;
   originalName: string;
   mimeType: string;
@@ -43,15 +45,15 @@ function getFirebaseApiKey(): string {
   }
 }
 
-async function verifyOwnerToken(authHeader: string | undefined): Promise<boolean> {
+async function verifyOwnerToken(authHeader: string | undefined): Promise<string | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return false;
+    return null;
   }
   const idToken = authHeader.slice(7).trim();
-  if (!idToken) return false;
+  if (!idToken) return null;
 
   const apiKey = getFirebaseApiKey();
-  if (!apiKey) return false;
+  if (!apiKey) return null;
 
   try {
     const response = await fetch(
@@ -62,14 +64,17 @@ async function verifyOwnerToken(authHeader: string | undefined): Promise<boolean
         body: JSON.stringify({idToken}),
       },
     );
-    if (!response.ok) return false;
+    if (!response.ok) return null;
     const data = (await response.json()) as {
       users?: Array<{localId?: string; email?: string; emailVerified?: boolean}>;
     };
     const user = data.users?.[0];
-    return Boolean(user && user.localId && user.emailVerified);
+    if (user && user.localId && user.emailVerified) {
+      return user.localId;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -192,8 +197,17 @@ async function startServer() {
         .replace(/[^\w.\-\u0900-\u097F ]+/g, '_')
         .slice(0, 160);
 
+      const rawShopId =
+        typeof req.body?.shopId === 'string'
+          ? req.body.shopId.trim()
+          : typeof req.query.shopId === 'string'
+            ? req.query.shopId.trim()
+            : '';
+      const shopId = SAFE_SHOP_ID_REGEX.test(rawShopId) ? rawShopId : undefined;
+
       const meta: StoredFileMeta = {
         fileId,
+        ...(shopId ? {shopId} : {}),
         token,
         originalName: safeOriginalName,
         mimeType: uploadedFile.mimetype,
@@ -278,10 +292,10 @@ async function startServer() {
     fs.createReadStream(filePath).pipe(res);
   });
 
-  // Delete uploaded document after printing (shop owner only)
+  // Delete uploaded document after printing (owning shop owner only)
   app.delete('/api/files/:fileId', async (req, res) => {
-    const isOwner = await verifyOwnerToken(req.headers.authorization);
-    if (!isOwner) {
+    const ownerUid = await verifyOwnerToken(req.headers.authorization);
+    if (!ownerUid) {
       res.status(401).json({error: 'केवल लॉग-इन दुकान मालिक ही फ़ाइल हटा सकते हैं।'});
       return;
     }
@@ -292,14 +306,27 @@ async function startServer() {
       return;
     }
 
+    const metaPath = path.join(UPLOADS_DIR, `${fileId}.meta.json`);
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as StoredFileMeta;
+        if (meta.shopId && meta.shopId !== ownerUid) {
+          res.status(403).json({error: 'आप केवल अपनी दुकान की फ़ाइलें ही हटा सकते हैं।'});
+          return;
+        }
+      } catch {
+        // Proceed to cleanup corrupted meta file
+      }
+    }
+
     const deleted = removeStoredFile(fileId);
     res.json({deleted});
   });
 
   // Manual/dashboard-load 24h expired file cleanup (shop owner only)
   app.post('/api/files/cleanup', async (req, res) => {
-    const isOwner = await verifyOwnerToken(req.headers.authorization);
-    if (!isOwner) {
+    const ownerUid = await verifyOwnerToken(req.headers.authorization);
+    if (!ownerUid) {
       res.status(401).json({error: 'केवल लॉग-इन दुकान मालिक ही क्लीनअप चला सकते हैं।'});
       return;
     }

@@ -1,23 +1,18 @@
 import React, {useEffect, useState} from 'react';
-import {Check, KeyRound, Save, Store, Trash2, UserPlus, Users} from 'lucide-react';
+import {Check, KeyRound, Save, Store} from 'lucide-react';
 import {getFriendlyHindiError} from '../lib/firebase';
-import {
-  addAuthorizedOperator,
-  listAuthorizedOperators,
-  removeAuthorizedOperator,
-  saveShopSettings,
-} from '../lib/ordersService';
+import {saveShopSettings, sha256Hex} from '../lib/ordersService';
 import type {ShopPublicConfig} from '../types';
 
 interface ShopSettingsPanelProps {
+  shopId: string;
   config: ShopPublicConfig;
-  isPrimaryOwner: boolean;
   onConfigSaved: (nextConfig: ShopPublicConfig, newPinHash?: string) => void;
 }
 
 export function ShopSettingsPanel({
+  shopId,
   config,
-  isPrimaryOwner,
   onConfigSaved,
 }: ShopSettingsPanelProps) {
   const [shopName, setShopName] = useState(config.shopName);
@@ -82,11 +77,15 @@ export function ShopSettingsPanel({
         colorRate: parsedColor,
         upiId: cleanUpi,
       };
-      await saveShopSettings(nextConfig, newPin.trim() || undefined);
-      onConfigSaved(nextConfig);
+      const cleanNewPin = newPin.trim();
+      await saveShopSettings(shopId, nextConfig, cleanNewPin || undefined);
+      const nextPinHash = cleanNewPin ? await sha256Hex(cleanNewPin) : undefined;
+      onConfigSaved(nextConfig, nextPinHash);
       setNewPin('');
       setConfirmPin('');
-      setSavedMsg('सेटिंग्स सफलतापूर्वक सहेजी गईं। ग्राहक पेज और QR पोस्टर तुरंत अपडेट हो गए हैं।');
+      setSavedMsg(
+        'सेटिंग्स सफलतापूर्वक सहेजी गईं। आपकी दुकान का ग्राहक प्रिंट पेज और A4 QR पोस्टर तुरंत अपडेट हो गए हैं।',
+      );
     } catch (err) {
       setError(getFriendlyHindiError(err));
     } finally {
@@ -109,7 +108,7 @@ export function ShopSettingsPanel({
             </h2>
           </div>
           <p className="text-sm text-stone-500 dark:text-stone-400">
-            ये दरें और दुकान का नाम ग्राहक के प्रिंट पेज (/print) और A4 QR पोस्टर पर तुरंत दिखाई देते हैं।
+            ये दरें और दुकान का नाम केवल आपके यूनिक QR कोड से खुलने वाले ग्राहक पेज और A4 पोस्टर पर तुरंत दिखाई देते हैं।
           </p>
 
           <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -271,139 +270,6 @@ export function ShopSettingsPanel({
           </button>
         </div>
       </form>
-
-      {isPrimaryOwner && <AuthorizedOperatorsCard />}
-    </div>
-  );
-}
-
-function AuthorizedOperatorsCard() {
-  const [operators, setOperators] = useState<string[]>([]);
-  const [newUid, setNewUid] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-
-  useEffect(() => {
-    listAuthorizedOperators()
-      .then((list) => setOperators(list))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
-
-  const handleAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setNotice('');
-    const trimmed = newUid.trim();
-    if (!trimmed) {
-      setError('कृपया नए ऑपरेटर की यूज़र UID दर्ज करें।');
-      return;
-    }
-    setBusy(true);
-    try {
-      await addAuthorizedOperator(trimmed);
-      setOperators((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
-      setNewUid('');
-      setNotice('नए ऑपरेटर को डैशबोर्ड एक्सेस दे दिया गया है।');
-    } catch (err) {
-      setError(
-        err instanceof Error && /[\u0900-\u097F]/.test(err.message)
-          ? err.message
-          : getFriendlyHindiError(err),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRemove = async (uid: string) => {
-    setError('');
-    setNotice('');
-    setBusy(true);
-    try {
-      await removeAuthorizedOperator(uid);
-      setOperators((prev) => prev.filter((id) => id !== uid));
-      setNotice('ऑपरेटर का एक्सेस हटा दिया गया है।');
-    } catch (err) {
-      setError(getFriendlyHindiError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="mt-6 rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22] p-6 sm:p-8 space-y-4">
-      <div className="flex items-center gap-2.5">
-        <Users className="w-5 h-5 text-[#f26b1d]" />
-        <h3 className="text-base font-bold text-stone-900 dark:text-stone-100">
-          अधिकृत शॉप ऑपरेटर (नए साइन-अप स्वीकृत करें)
-        </h3>
-      </div>
-      <p className="text-sm text-stone-500 dark:text-stone-400">
-        यदि आपका कोई स्टाफ या पार्टनर नया खाता (साइन-अप) बनाता है, तो उनकी स्क्रीन पर दिखने वाली यूज़र UID यहाँ जोड़कर उन्हें डैशबोर्ड की अनुमति दें।
-      </p>
-
-      <form onSubmit={handleAdd} className="flex flex-col sm:flex-row gap-3">
-        <input
-          type="text"
-          value={newUid}
-          onChange={(e) => setNewUid(e.target.value)}
-          placeholder="ऑपरेटर की यूज़र UID पेस्ट करें..."
-          className="flex-1 h-11 px-4 rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-[#111317] text-stone-900 dark:text-stone-100 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#f26b1d]/40 focus:border-[#f26b1d]"
-        />
-        <button
-          type="submit"
-          disabled={busy}
-          className="inline-flex items-center justify-center gap-2 px-5 h-11 rounded-xl bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 disabled:opacity-60 text-white font-semibold text-sm transition-colors whitespace-nowrap"
-        >
-          <UserPlus className="w-4 h-4" />
-          ऑपरेटर जोड़ें
-        </button>
-      </form>
-
-      {error && (
-        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-medium text-red-700 dark:text-red-300">
-          {error}
-        </div>
-      )}
-
-      {notice && (
-        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-          {notice}
-        </div>
-      )}
-
-      {loading ? (
-        <div className="text-xs text-stone-500">ऑपरेटर सूची लोड हो रही है...</div>
-      ) : operators.length === 0 ? (
-        <div className="text-xs text-stone-500 dark:text-stone-400">
-          अभी कोई अतिरिक्त ऑपरेटर नहीं जोड़ा गया है।
-        </div>
-      ) : (
-        <div className="divide-y divide-stone-100 dark:divide-stone-800 rounded-xl border border-stone-200 dark:border-stone-800">
-          {operators.map((opUid) => (
-            <div
-              key={opUid}
-              className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-            >
-              <span className="font-mono text-stone-700 dark:text-stone-300 truncate">
-                {opUid}
-              </span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleRemove(opUid)}
-                className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 hover:underline font-semibold shrink-0"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                हटाएँ
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

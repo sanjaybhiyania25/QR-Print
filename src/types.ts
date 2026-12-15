@@ -5,6 +5,7 @@ export type OrderStatus = 'new' | 'printed';
 
 export interface PrintOrder {
   id: string;
+  shopId: string;
   name: string;
   orderNumber: string;
   fileName: string;

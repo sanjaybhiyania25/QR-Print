@@ -1,11 +1,7 @@
 import {
-  collection,
   deleteDoc,
   doc,
   getDoc,
-  getDocs,
-  limit,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -17,15 +13,21 @@ import {
   uploadBytesResumable,
 } from 'firebase/storage';
 import {
+  DEFAULT_OWNER_PIN,
   DEFAULT_SHOP_CONFIG,
   MAX_UPLOAD_BYTES,
   type PaymentMethod,
   type PrintOrder,
-  type ShopPrivateConfig,
   type ShopPublicConfig,
   type UploadResult,
 } from '../types';
 import {auth, db, handleFirestoreError, OperationType, storage} from './firebase';
+
+const SAFE_SHOP_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function isValidShopId(shopId: string): boolean {
+  return SAFE_SHOP_ID_REGEX.test(shopId.trim());
+}
 
 export async function sha256Hex(value: string): Promise<string> {
   const encoder = new TextEncoder();
@@ -49,55 +51,147 @@ export function generateOrderNumber(): string {
   return `SQP-${num}`;
 }
 
-export async function getPublicShopConfig(): Promise<ShopPublicConfig> {
-  const path = 'shopConfig/public';
+export interface ShopPublicLookupResult {
+  exists: boolean;
+  config: ShopPublicConfig;
+}
+
+export async function getPublicShopConfig(
+  shopId: string,
+): Promise<ShopPublicLookupResult> {
+  const cleanShopId = shopId.trim();
+  if (!isValidShopId(cleanShopId)) {
+    return {exists: false, config: {...DEFAULT_SHOP_CONFIG}};
+  }
+  const path = `shops/${cleanShopId}`;
   try {
-    const snap = await getDoc(doc(db, 'shopConfig', 'public'));
+    const snap = await getDoc(doc(db, 'shops', cleanShopId));
     if (!snap.exists()) {
-      return {...DEFAULT_SHOP_CONFIG};
+      return {exists: false, config: {...DEFAULT_SHOP_CONFIG}};
     }
     const data = snap.data();
     return {
-      shopName:
-        typeof data.shopName === 'string' && data.shopName.trim()
-          ? data.shopName
-          : DEFAULT_SHOP_CONFIG.shopName,
-      bwRate:
-        typeof data.bwRate === 'number' && data.bwRate >= 1
-          ? data.bwRate
-          : DEFAULT_SHOP_CONFIG.bwRate,
-      colorRate:
-        typeof data.colorRate === 'number' && data.colorRate >= 1
-          ? data.colorRate
-          : DEFAULT_SHOP_CONFIG.colorRate,
-      upiId: typeof data.upiId === 'string' ? data.upiId : '',
+      exists: true,
+      config: {
+        shopName:
+          typeof data.shopName === 'string' && data.shopName.trim()
+            ? data.shopName
+            : DEFAULT_SHOP_CONFIG.shopName,
+        bwRate:
+          typeof data.bwRate === 'number' && data.bwRate >= 1
+            ? data.bwRate
+            : DEFAULT_SHOP_CONFIG.bwRate,
+        colorRate:
+          typeof data.colorRate === 'number' && data.colorRate >= 1
+            ? data.colorRate
+            : DEFAULT_SHOP_CONFIG.colorRate,
+        upiId: typeof data.upiId === 'string' ? data.upiId : '',
+      },
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-export async function getPrivateShopConfig(): Promise<ShopPrivateConfig | null> {
-  const path = 'shopConfig/private';
-  try {
-    const snap = await getDoc(doc(db, 'shopConfig', 'private'));
-    if (!snap.exists()) return null;
-    const data = snap.data();
-    return {
-      pinHash: typeof data.pinHash === 'string' ? data.pinHash : '',
-      ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+export interface InitializedShopData {
+  config: ShopPublicConfig;
+  pinHash: string;
+  isDefaultPin: boolean;
+}
+
+export async function ensureInitialShopDocs(
+  shopId: string,
+  ownerDisplayName?: string | null,
+): Promise<InitializedShopData> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || uid !== shopId) {
+    throw new Error('कृपया अपने दुकान मालिक खाते से लॉग-इन करें।');
   }
+
+  const defaultPinHash = await sha256Hex(DEFAULT_OWNER_PIN);
+  const shopRef = doc(db, 'shops', shopId);
+  const shopPath = `shops/${shopId}`;
+
+  let config: ShopPublicConfig = {...DEFAULT_SHOP_CONFIG};
+
+  try {
+    const shopSnap = await getDoc(shopRef);
+    if (shopSnap.exists()) {
+      const data = shopSnap.data();
+      config = {
+        shopName:
+          typeof data.shopName === 'string' && data.shopName.trim()
+            ? data.shopName
+            : DEFAULT_SHOP_CONFIG.shopName,
+        bwRate:
+          typeof data.bwRate === 'number' && data.bwRate >= 1
+            ? data.bwRate
+            : DEFAULT_SHOP_CONFIG.bwRate,
+        colorRate:
+          typeof data.colorRate === 'number' && data.colorRate >= 1
+            ? data.colorRate
+            : DEFAULT_SHOP_CONFIG.colorRate,
+        upiId: typeof data.upiId === 'string' ? data.upiId : '',
+      };
+    } else {
+      const cleanOwnerName = (ownerDisplayName || '').trim();
+      const initialShopName = cleanOwnerName
+        ? `${cleanOwnerName} - Smart QR Print`.slice(0, 100)
+        : DEFAULT_SHOP_CONFIG.shopName;
+      config = {
+        ...DEFAULT_SHOP_CONFIG,
+        shopName: initialShopName,
+      };
+      await setDoc(shopRef, {
+        ownerUid: shopId,
+        shopName: config.shopName,
+        bwRate: config.bwRate,
+        colorRate: config.colorRate,
+        upiId: config.upiId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, shopPath);
+  }
+
+  const privateRef = doc(db, 'shops', shopId, 'private', 'security');
+  const privatePath = `shops/${shopId}/private/security`;
+  let pinHash = defaultPinHash;
+
+  try {
+    const privateSnap = await getDoc(privateRef);
+    if (privateSnap.exists()) {
+      const data = privateSnap.data();
+      if (typeof data.pinHash === 'string' && data.pinHash.length === 64) {
+        pinHash = data.pinHash;
+      }
+    } else {
+      await setDoc(privateRef, {
+        pinHash: defaultPinHash,
+        ownerUid: shopId,
+        updatedAt: serverTimestamp(),
+      });
+      pinHash = defaultPinHash;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, privatePath);
+  }
+
+  return {
+    config,
+    pinHash,
+    isDefaultPin: pinHash === defaultPinHash,
+  };
 }
 
 export async function saveShopSettings(
+  shopId: string,
   publicConfig: ShopPublicConfig,
   newPin?: string,
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
-  if (!uid) {
+  if (!uid || uid !== shopId) {
     throw new Error('सेटिंग्स सहेजने के लिए लॉग-इन आवश्यक है।');
   }
 
@@ -110,22 +204,36 @@ export async function saveShopSettings(
     throw new Error('कृपया दुकान का नाम दर्ज करें।');
   }
 
-  const publicRef = doc(db, 'shopConfig', 'public');
+  const shopRef = doc(db, 'shops', shopId);
+  const shopPath = `shops/${shopId}`;
   try {
-    await setDoc(publicRef, {
-      shopName: sanitizedShopName,
-      bwRate,
-      colorRate,
-      upiId: sanitizedUpi,
-      updatedAt: serverTimestamp(),
-    });
+    const existing = await getDoc(shopRef);
+    if (existing.exists()) {
+      await updateDoc(shopRef, {
+        shopName: sanitizedShopName,
+        bwRate,
+        colorRate,
+        upiId: sanitizedUpi,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(shopRef, {
+        ownerUid: shopId,
+        shopName: sanitizedShopName,
+        bwRate,
+        colorRate,
+        upiId: sanitizedUpi,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'shopConfig/public');
+    handleFirestoreError(error, OperationType.WRITE, shopPath);
   }
 
   if (newPin && newPin.trim().length >= 4) {
     const pinHash = await sha256Hex(newPin.trim());
-    const privateRef = doc(db, 'shopConfig', 'private');
+    const privateRef = doc(db, 'shops', shopId, 'private', 'security');
+    const privatePath = `shops/${shopId}/private/security`;
     try {
       const existingPrivate = await getDoc(privateRef);
       if (existingPrivate.exists()) {
@@ -136,36 +244,14 @@ export async function saveShopSettings(
       } else {
         await setDoc(privateRef, {
           pinHash,
-          ownerUid: uid,
+          ownerUid: shopId,
           updatedAt: serverTimestamp(),
         });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'shopConfig/private');
+      handleFirestoreError(error, OperationType.WRITE, privatePath);
     }
   }
-}
-
-export async function ensureInitialPrivatePin(defaultPin: string): Promise<string> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) return sha256Hex(defaultPin);
-
-  const existing = await getPrivateShopConfig();
-  if (existing && existing.pinHash) {
-    return existing.pinHash;
-  }
-
-  const pinHash = await sha256Hex(defaultPin);
-  try {
-    await setDoc(doc(db, 'shopConfig', 'private'), {
-      pinHash,
-      ownerUid: uid,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'shopConfig/private');
-  }
-  return pinHash;
 }
 
 type UploadBackendMode = 'express' | 'netlify' | 'firebase';
@@ -225,15 +311,17 @@ function generateStorageFileId(): string {
 }
 
 function uploadViaDirectApi(
+  shopId: string,
   file: File,
   onProgress?: (percent: number) => void,
 ): Promise<UploadResult> {
   return new Promise((resolve, reject) => {
     const formData = new FormData();
+    formData.append('shopId', shopId);
     formData.append('file', file);
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload');
+    xhr.open('POST', `/api/upload?shopId=${encodeURIComponent(shopId)}`);
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && onProgress) {
@@ -270,6 +358,7 @@ function uploadViaDirectApi(
 }
 
 async function uploadViaChunkedNetlify(
+  shopId: string,
   file: File,
   mimeType: UploadResult['mimeType'],
   onProgress?: (percent: number) => void,
@@ -281,6 +370,7 @@ async function uploadViaChunkedNetlify(
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
+      shopId,
       fileName: file.name,
       mimeType,
       size: file.size,
@@ -344,6 +434,7 @@ async function uploadViaChunkedNetlify(
 }
 
 function uploadViaFirebaseStorage(
+  shopId: string,
   file: File,
   mimeType: UploadResult['mimeType'],
   onProgress?: (percent: number) => void,
@@ -353,10 +444,10 @@ function uploadViaFirebaseStorage(
     const safeName = (file.name || 'document')
       .replace(/[^\w.\-\u0900-\u097F ]+/g, '_')
       .slice(0, 160);
-    const storageRef = ref(storage, `print_uploads/${fileId}`);
+    const storageRef = ref(storage, `print_uploads/${shopId}/${fileId}`);
     const task = uploadBytesResumable(storageRef, file, {
       contentType: mimeType,
-      customMetadata: {originalName: safeName},
+      customMetadata: {originalName: safeName, shopId},
     });
 
     task.on(
@@ -393,9 +484,14 @@ function uploadViaFirebaseStorage(
 }
 
 export async function uploadCustomerFile(
+  shopId: string,
   file: File,
   onProgress?: (percent: number) => void,
 ): Promise<UploadResult> {
+  if (!isValidShopId(shopId)) {
+    throw new Error('अमान्य दुकान QR कोड। कृपया सही दुकान का QR स्कैन करें।');
+  }
+
   if (file.size > MAX_UPLOAD_BYTES) {
     throw new Error('फ़ाइल 20 MB से बड़ी है। कृपया छोटी फ़ाइल चुनें।');
   }
@@ -407,16 +503,16 @@ export async function uploadCustomerFile(
 
   const backend = await detectUploadBackend();
   if (backend === 'express') {
-    return uploadViaDirectApi(file, onProgress);
+    return uploadViaDirectApi(shopId, file, onProgress);
   }
   if (backend === 'netlify') {
     const DIRECT_LIMIT_BYTES = 3.5 * 1024 * 1024;
     if (file.size <= DIRECT_LIMIT_BYTES) {
-      return uploadViaDirectApi(file, onProgress);
+      return uploadViaDirectApi(shopId, file, onProgress);
     }
-    return uploadViaChunkedNetlify(file, mimeType, onProgress);
+    return uploadViaChunkedNetlify(shopId, file, mimeType, onProgress);
   }
-  return uploadViaFirebaseStorage(file, mimeType, onProgress);
+  return uploadViaFirebaseStorage(shopId, file, mimeType, onProgress);
 }
 
 export interface CreateOrderInput {
@@ -430,8 +526,14 @@ export interface CreateOrderInput {
 }
 
 export async function submitPrintOrder(
+  shopId: string,
   input: CreateOrderInput,
 ): Promise<{orderId: string; orderNumber: string}> {
+  const cleanShopId = shopId.trim();
+  if (!isValidShopId(cleanShopId)) {
+    throw new Error('अमान्य दुकान QR कोड। कृपया सही दुकान का QR स्कैन करें।');
+  }
+
   const orderId = generateOrderId();
   const orderNumber = generateOrderNumber();
 
@@ -445,9 +547,10 @@ export async function submitPrintOrder(
     throw new Error('कृपया अपना नाम दर्ज करें।');
   }
 
-  const orderPath = `orders/${orderId}`;
+  const orderPath = `shops/${cleanShopId}/orders/${orderId}`;
   try {
-    await setDoc(doc(db, 'orders', orderId), {
+    await setDoc(doc(db, 'shops', cleanShopId, 'orders', orderId), {
+      shopId: cleanShopId,
       name: cleanName,
       orderNumber,
       fileName: cleanFileName,
@@ -470,6 +573,7 @@ export async function submitPrintOrder(
 }
 
 async function deleteOrderFile(
+  shopId: string,
   fileId: string,
   fileUrl: string,
 ): Promise<void> {
@@ -477,7 +581,7 @@ async function deleteOrderFile(
 
   if (fileUrl.startsWith('https://firebasestorage.googleapis.com/')) {
     try {
-      await deleteObject(ref(storage, `print_uploads/${fileId}`));
+      await deleteObject(ref(storage, `print_uploads/${shopId}/${fileId}`));
     } catch (err) {
       console.warn('Firebase Storage delete warning:', err);
     }
@@ -497,14 +601,17 @@ async function deleteOrderFile(
   }
 }
 
-export async function markOrderPrinted(order: PrintOrder): Promise<void> {
+export async function markOrderPrinted(
+  shopId: string,
+  order: PrintOrder,
+): Promise<void> {
   if (order.fileId) {
-    await deleteOrderFile(order.fileId, order.fileUrl);
+    await deleteOrderFile(shopId, order.fileId, order.fileUrl);
   }
 
-  const orderPath = `orders/${order.id}`;
+  const orderPath = `shops/${shopId}/orders/${order.id}`;
   try {
-    await updateDoc(doc(db, 'orders', order.id), {
+    await updateDoc(doc(db, 'shops', shopId, 'orders', order.id), {
       status: 'printed',
       fileDeleted: true,
       fileUrl: '',
@@ -516,19 +623,23 @@ export async function markOrderPrinted(order: PrintOrder): Promise<void> {
   }
 }
 
-export async function deleteOrderRecord(order: PrintOrder): Promise<void> {
+export async function deleteOrderRecord(
+  shopId: string,
+  order: PrintOrder,
+): Promise<void> {
   if (order.fileId && !order.fileDeleted) {
-    await deleteOrderFile(order.fileId, order.fileUrl);
+    await deleteOrderFile(shopId, order.fileId, order.fileUrl);
   }
-  const orderPath = `orders/${order.id}`;
+  const orderPath = `shops/${shopId}/orders/${order.id}`;
   try {
-    await deleteDoc(doc(db, 'orders', order.id));
+    await deleteDoc(doc(db, 'shops', shopId, 'orders', order.id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, orderPath);
   }
 }
 
 export async function cleanupExpiredUnprintedOrders(
+  shopId: string,
   orders: PrintOrder[],
 ): Promise<number> {
   if (!auth.currentUser) return 0;
@@ -558,11 +669,11 @@ export async function cleanupExpiredUnprintedOrders(
     const createdMs = order.createdAt.toMillis();
     if (now - createdMs >= TWENTY_FOUR_HOURS_MS) {
       if (order.fileId) {
-        await deleteOrderFile(order.fileId, order.fileUrl);
+        await deleteOrderFile(shopId, order.fileId, order.fileUrl);
       }
-      const orderPath = `orders/${order.id}`;
+      const orderPath = `shops/${shopId}/orders/${order.id}`;
       try {
-        await updateDoc(doc(db, 'orders', order.id), {
+        await updateDoc(doc(db, 'shops', shopId, 'orders', order.id), {
           fileDeleted: true,
           fileUrl: '',
           fileId: '',
@@ -575,67 +686,4 @@ export async function cleanupExpiredUnprintedOrders(
   }
 
   return cleaned;
-}
-
-export const PRIMARY_OWNER_EMAIL = 'sanjaybhiyania@gmail.com';
-const BOOTSTRAPPED_OWNER_UIDS = new Set(['RrsjBaGiANUhXFk5VCDacMIuNhq2']);
-
-export async function checkCurrentUserOwnerAccess(): Promise<boolean> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return false;
-  if (
-    user.email?.toLowerCase() === PRIMARY_OWNER_EMAIL ||
-    BOOTSTRAPPED_OWNER_UIDS.has(user.uid)
-  ) {
-    return true;
-  }
-
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
-}
-
-export async function listAuthorizedOperators(): Promise<string[]> {
-  const path = 'admins';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(50)));
-    return snap.docs.map((d) => d.id);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function addAuthorizedOperator(targetUid: string): Promise<void> {
-  const cleanUid = targetUid.trim();
-  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(cleanUid)) {
-    throw new Error('अमान्य यूज़र UID। कृपया सही UID पेस्ट करें।');
-  }
-  const adderUid = auth.currentUser?.uid;
-  if (!adderUid) {
-    throw new Error('कृपया लॉग-इन करें।');
-  }
-  const path = `admins/${cleanUid}`;
-  try {
-    await setDoc(doc(db, 'admins', cleanUid), {
-      role: 'owner',
-      addedBy: adderUid,
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function removeAuthorizedOperator(
-  targetUid: string,
-): Promise<void> {
-  const path = `admins/${targetUid}`;
-  try {
-    await deleteDoc(doc(db, 'admins', targetUid));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
 }

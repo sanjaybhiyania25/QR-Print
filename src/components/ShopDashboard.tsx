@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  ShieldAlert,
   ShieldCheck,
   Sun,
   Trash2,
@@ -42,13 +41,10 @@ import {
   signOutShopOwner,
 } from '../lib/firebase';
 import {
-  checkCurrentUserOwnerAccess,
   cleanupExpiredUnprintedOrders,
   deleteOrderRecord,
-  ensureInitialPrivatePin,
-  getPublicShopConfig,
+  ensureInitialShopDocs,
   markOrderPrinted,
-  PRIMARY_OWNER_EMAIL,
   sha256Hex,
 } from '../lib/ordersService';
 import {downloadA4Poster} from '../lib/posterGenerator';
@@ -73,7 +69,9 @@ interface ShopDashboardProps {
 type DashboardTab = 'queue' | 'poster' | 'settings';
 type QueueFilter = 'all' | 'new' | 'printed';
 
-const PIN_SESSION_KEY = 'sqp_owner_pin_unlocked';
+function getPinSessionKey(uid: string): string {
+  return `sqp_owner_pin_unlocked_${uid}`;
+}
 
 export function ShopDashboard({
   user,
@@ -81,37 +79,31 @@ export function ShopDashboard({
   darkMode,
   onToggleDark,
 }: ShopDashboardProps) {
+  const uid = user?.uid ?? '';
+
   const [activeTab, setActiveTab] = useState<DashboardTab>('queue');
   const [filter, setFilter] = useState<QueueFilter>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
 
-  // PIN gate state
-  const [pinUnlocked, setPinUnlocked] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem(PIN_SESSION_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  // Per-account PIN gate state
+  const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
   const [expectedPinHash, setExpectedPinHash] = useState<string>('');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [pinLoading, setPinLoading] = useState(false);
   const [isDefaultPinActive, setIsDefaultPinActive] = useState(false);
 
-  // Auth / verification / owner access state
-  const [ownerAccess, setOwnerAccess] = useState<'checking' | 'allowed' | 'denied'>('checking');
+  // Auth / email verification state
   const [emailVerifiedFlag, setEmailVerifiedFlag] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyMsg, setVerifyMsg] = useState('');
   const [verifyErr, setVerifyErr] = useState('');
-  const [copiedUid, setCopiedUid] = useState(false);
 
   const [actionError, setActionError] = useState('');
   const [cleanupNotice, setCleanupNotice] = useState('');
 
-  // Data state
+  // Per-shop isolated data state
   const [shopConfig, setShopConfig] =
     useState<ShopPublicConfig>(DEFAULT_SHOP_CONFIG);
   const [orders, setOrders] = useState<PrintOrder[]>([]);
@@ -128,59 +120,56 @@ export function ShopDashboard({
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
 
-  const isPrimaryOwner = Boolean(
-    user?.emailVerified &&
-      user.email?.toLowerCase() === PRIMARY_OWNER_EMAIL,
-  );
-
+  // Unique customer print URL tied strictly to this owner's login credentials (UID)
   const printUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '/print';
-    return `${window.location.origin}/print`;
-  }, []);
+    if (typeof window === 'undefined' || !uid) return '';
+    return `${window.location.origin}/print/${uid}`;
+  }, [uid]);
 
-  // Sync email verification status whenever user changes
+  // Reset per-account session state whenever the signed-in user switches
   useEffect(() => {
     setEmailVerifiedFlag(Boolean(user?.emailVerified));
     setVerifyMsg('');
     setVerifyErr('');
-  }, [user]);
+    setPinInput('');
+    setPinError('');
+    setActionError('');
+    setCleanupNotice('');
+    setPreviewOrder(null);
+    setUnreadCount(0);
+    setActiveTab('queue');
+    autoCleanupRanRef.current = false;
 
-  // Load public shop settings once
-  useEffect(() => {
-    getPublicShopConfig()
-      .then((cfg) => setShopConfig(cfg))
-      .catch(() => {});
-  }, []);
+    if (!uid) {
+      setPinUnlocked(false);
+      setShopConfig(DEFAULT_SHOP_CONFIG);
+      return;
+    }
 
-  // Verify owner authorization & load/initialize private PIN hash once email is verified
+    try {
+      setPinUnlocked(sessionStorage.getItem(getPinSessionKey(uid)) === 'true');
+    } catch {
+      setPinUnlocked(false);
+    }
+  }, [user, uid]);
+
+  // Initialize & load this account's own shop settings and private PIN once email is verified
   useEffect(() => {
-    if (!authReady || !user || !emailVerifiedFlag) {
+    if (!authReady || !user || !uid || !emailVerifiedFlag) {
       setExpectedPinHash('');
-      setOwnerAccess('checking');
       return;
     }
 
     let cancelled = false;
-    setOwnerAccess('checking');
     setPinLoading(true);
     setPinError('');
 
-    checkCurrentUserOwnerAccess()
-      .then(async (allowed) => {
+    ensureInitialShopDocs(uid, user.displayName)
+      .then((data) => {
         if (cancelled) return;
-        if (!allowed) {
-          setOwnerAccess('denied');
-          setPinLoading(false);
-          return;
-        }
-        setOwnerAccess('allowed');
-        const [storedHash, defaultHash] = await Promise.all([
-          ensureInitialPrivatePin(DEFAULT_OWNER_PIN),
-          sha256Hex(DEFAULT_OWNER_PIN),
-        ]);
-        if (cancelled) return;
-        setExpectedPinHash(storedHash);
-        setIsDefaultPinActive(storedHash === defaultHash);
+        setShopConfig(data.config);
+        setExpectedPinHash(data.pinHash);
+        setIsDefaultPinActive(data.isDefaultPin);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -193,12 +182,11 @@ export function ShopDashboard({
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, emailVerifiedFlag]);
+  }, [authReady, user, uid, emailVerifiedFlag]);
 
-  // Attach live Firestore print queue listener only when authenticated, verified, authorized & PIN unlocked
-  const uid = user?.uid;
+  // Attach live Firestore print queue listener scoped strictly to this shop (/shops/{uid}/orders)
   useEffect(() => {
-    if (!authReady || !uid || !emailVerifiedFlag || ownerAccess !== 'allowed' || !pinUnlocked) {
+    if (!authReady || !uid || !emailVerifiedFlag || !pinUnlocked) {
       setOrders([]);
       setOrdersLoading(false);
       initialSnapshotDoneRef.current = false;
@@ -207,9 +195,9 @@ export function ShopDashboard({
     }
 
     setOrdersLoading(true);
-    const ordersPath = 'orders';
+    const ordersPath = `shops/${uid}/orders`;
     const q = query(
-      collection(db, ordersPath),
+      collection(db, 'shops', uid, 'orders'),
       orderBy('createdAt', 'desc'),
       limit(100),
     );
@@ -221,6 +209,7 @@ export function ShopDashboard({
           const d = docSnap.data();
           return {
             id: docSnap.id,
+            shopId: String(d.shopId ?? uid),
             name: String(d.name ?? ''),
             orderNumber: String(d.orderNumber ?? ''),
             fileName: String(d.fileName ?? ''),
@@ -258,10 +247,10 @@ export function ShopDashboard({
           const newCount = nextOrders.filter((o) => o.status === 'new').length;
           setUnreadCount(newCount);
 
-          // Run 24-hour auto-cleanup once on dashboard load
+          // Run 24-hour auto-cleanup once on dashboard load for this shop
           if (!autoCleanupRanRef.current) {
             autoCleanupRanRef.current = true;
-            cleanupExpiredUnprintedOrders(nextOrders)
+            cleanupExpiredUnprintedOrders(uid, nextOrders)
               .then((cleanedCount) => {
                 if (cleanedCount > 0) {
                   setCleanupNotice(
@@ -285,7 +274,7 @@ export function ShopDashboard({
     );
 
     return unsubscribe;
-  }, [authReady, uid, emailVerifiedFlag, ownerAccess, pinUnlocked]);
+  }, [authReady, uid, emailVerifiedFlag, pinUnlocked]);
 
   const handleRecheckVerification = async () => {
     if (!user) return;
@@ -323,17 +312,6 @@ export function ShopDashboard({
     }
   };
 
-  const handleCopyUserUid = async () => {
-    if (!user?.uid) return;
-    try {
-      await navigator.clipboard.writeText(user.uid);
-      setCopiedUid(true);
-      setTimeout(() => setCopiedUid(false), 2000);
-    } catch {
-      // Ignore
-    }
-  };
-
   const handleUnlockPin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError('');
@@ -345,10 +323,12 @@ export function ShopDashboard({
     if (expectedPinHash && enteredHash === expectedPinHash) {
       setPinUnlocked(true);
       setPinInput('');
-      try {
-        sessionStorage.setItem(PIN_SESSION_KEY, 'true');
-      } catch {
-        // Ignore session storage errors
+      if (uid) {
+        try {
+          sessionStorage.setItem(getPinSessionKey(uid), 'true');
+        } catch {
+          // Ignore session storage errors
+        }
       }
     } else {
       setPinError('गलत PIN। कृपया सही ओनर PIN दर्ज करें।');
@@ -357,10 +337,12 @@ export function ShopDashboard({
 
   const handleLockDashboard = () => {
     setPinUnlocked(false);
-    try {
-      sessionStorage.removeItem(PIN_SESSION_KEY);
-    } catch {
-      // Ignore
+    if (uid) {
+      try {
+        sessionStorage.removeItem(getPinSessionKey(uid));
+      } catch {
+        // Ignore
+      }
     }
   };
 
@@ -370,10 +352,11 @@ export function ShopDashboard({
   };
 
   const handleMarkPrinted = async (order: PrintOrder) => {
+    if (!uid) return;
     setActionError('');
     setMarkingId(order.id);
     try {
-      await markOrderPrinted(order);
+      await markOrderPrinted(uid, order);
       setUnreadCount((prev) => Math.max(0, prev - 1));
     } catch (err) {
       setActionError(getFriendlyHindiError(err));
@@ -383,10 +366,11 @@ export function ShopDashboard({
   };
 
   const handleDeleteOrder = async (order: PrintOrder) => {
+    if (!uid) return;
     setActionError('');
     setMarkingId(order.id);
     try {
-      await deleteOrderRecord(order);
+      await deleteOrderRecord(uid, order);
     } catch (err) {
       setActionError(getFriendlyHindiError(err));
     } finally {
@@ -395,10 +379,11 @@ export function ShopDashboard({
   };
 
   const handleManualCleanup = async () => {
+    if (!uid) return;
     setActionError('');
     setCleanupNotice('');
     try {
-      const count = await cleanupExpiredUnprintedOrders(orders);
+      const count = await cleanupExpiredUnprintedOrders(uid, orders);
       if (count > 0) {
         setCleanupNotice(
           `24 घंटे से पुरानी ${count} अप्रिंटेड फ़ाइलें सफलतापूर्वक हटा दी गईं।`,
@@ -569,84 +554,6 @@ export function ShopDashboard({
                 className="w-full h-11 rounded-xl border border-stone-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 font-semibold text-sm transition-colors"
               >
                 वेरिफिकेशन ईमेल दोबारा भेजें
-              </button>
-            </div>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  // --- Gate 2c: Owner Authorization Check for Newly Signed-Up Accounts ---
-  if (ownerAccess === 'denied') {
-    return (
-      <div className="min-h-screen flex flex-col bg-[#f8f7f5] dark:bg-[#111317]">
-        <header className="w-full border-b border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22]">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-            <span className="text-lg font-bold tracking-tight text-stone-900 dark:text-stone-100 whitespace-nowrap shrink-0">
-              Smart QR Print
-            </span>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="px-4 h-10 rounded-xl border border-stone-300 dark:border-stone-700 text-sm font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors whitespace-nowrap"
-            >
-              साइन-आउट
-            </button>
-          </div>
-        </header>
-
-        <main className="flex-1 flex items-center justify-center p-6">
-          <div className="w-full max-w-md rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22] p-8 space-y-5">
-            <div className="w-12 h-12 rounded-xl bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 flex items-center justify-center">
-              <ShieldAlert className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-stone-900 dark:text-stone-100">
-                शॉप डैशबोर्ड स्वीकृति लंबित है
-              </h1>
-              <p className="text-sm text-stone-600 dark:text-stone-400 mt-1.5 leading-relaxed">
-                आपका खाता (<strong className="text-stone-900 dark:text-stone-100">{user.email}</strong>) बन गया है। ग्राहक की गोपनीयता सुरक्षा के लिए, मुख्य दुकान मालिक को अपनी सेटिंग्स में नीचे दी गई आपकी यूज़र UID जोड़नी होगी।
-              </p>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-[#111317] border border-stone-200 dark:border-stone-800">
-              <div className="text-xs font-semibold text-stone-500 dark:text-stone-400 mb-1">
-                आपकी यूज़र UID
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-xs text-stone-900 dark:text-stone-100 break-all">
-                  {user.uid}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopyUserUid}
-                  className="px-3 h-8 rounded-lg border border-stone-300 dark:border-stone-700 text-xs font-semibold inline-flex items-center gap-1 shrink-0 hover:bg-stone-100 dark:hover:bg-stone-800"
-                >
-                  {copiedUid ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  {copiedUid ? 'कॉपी हुआ' : 'कॉपी'}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="flex-1 h-11 rounded-xl bg-[#f26b1d] hover:bg-[#dc5b10] text-white font-semibold text-sm transition-colors"
-              >
-                पुनः जांचें
-              </button>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="flex-1 h-11 rounded-xl border border-stone-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 font-semibold text-sm transition-colors"
-              >
-                दूसरा खाता चुनें
               </button>
             </div>
           </div>
@@ -1164,16 +1071,16 @@ export function ShopDashboard({
               <div className="rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22] p-6 text-center">
                 <div className="inline-flex items-center gap-2 text-sm font-bold text-stone-900 dark:text-stone-100 mb-1">
                   <QrCode className="w-4 h-4 text-[#f26b1d]" />
-                  <span>प्रिंट के लिए स्कैन करें</span>
+                  <span>आपकी दुकान का यूनिक QR कोड</span>
                 </div>
                 <p className="text-xs text-stone-500 dark:text-stone-400 mb-4">
-                  ग्राहक अपने फ़ोन कैमरे से इसे स्कैन करके सीधे फ़ाइल भेज सकते हैं
+                  इस QR को स्कैन करने पर ग्राहक के ऑर्डर केवल आपके इसी डैशबोर्ड पर आएंगे
                 </p>
 
                 <QrCodeCanvas
                   value={printUrl}
                   size={200}
-                  label="ग्राहक प्रिंट पेज QR कोड"
+                  label="आपकी दुकान का प्रिंट QR कोड"
                 />
 
                 <div className="mt-4 text-xs text-stone-600 dark:text-stone-400 flex items-center justify-center gap-2 tabular-nums">
@@ -1323,17 +1230,15 @@ export function ShopDashboard({
         {/* TAB 3: SHOP SETTINGS */}
         {activeTab === 'settings' && (
           <ShopSettingsPanel
+            shopId={uid}
             config={shopConfig}
-            isPrimaryOwner={isPrimaryOwner}
-            onConfigSaved={(nextConfig) => {
+            onConfigSaved={async (nextConfig, newPinHash) => {
               setShopConfig(nextConfig);
-              ensureInitialPrivatePin(DEFAULT_OWNER_PIN)
-                .then(async (hash) => {
-                  setExpectedPinHash(hash);
-                  const defHash = await sha256Hex(DEFAULT_OWNER_PIN);
-                  setIsDefaultPinActive(hash === defHash);
-                })
-                .catch(() => {});
+              if (newPinHash) {
+                setExpectedPinHash(newPinHash);
+                const defHash = await sha256Hex(DEFAULT_OWNER_PIN);
+                setIsDefaultPinActive(newPinHash === defHash);
+              }
             }}
           />
         )}

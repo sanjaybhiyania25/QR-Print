@@ -7,13 +7,33 @@ import {auth, testConnection} from './lib/firebase';
 
 const THEME_KEY = 'sqp_theme_dark';
 
-function normalizeRoute(pathname: string): '/' | '/print' {
-  return pathname.startsWith('/print') ? '/print' : '/';
+type AppRoute =
+  | {page: 'dashboard'}
+  | {page: 'print'; shopId: string};
+
+function parseRoute(pathname: string, search: string): AppRoute {
+  const trimmed = pathname.replace(/\/+$/, '') || '/';
+  if (trimmed === '/print') {
+    const params = new URLSearchParams(search);
+    const queryShop = (params.get('shop') || '').trim();
+    return {page: 'print', shopId: queryShop};
+  }
+  if (trimmed.startsWith('/print/')) {
+    const rawId = trimmed.slice('/print/'.length).split('/')[0] || '';
+    let decoded = '';
+    try {
+      decoded = decodeURIComponent(rawId).trim();
+    } catch {
+      decoded = rawId.trim();
+    }
+    return {page: 'print', shopId: decoded};
+  }
+  return {page: 'dashboard'};
 }
 
 export default function App() {
-  const [route, setRoute] = useState<'/' | '/print'>(() =>
-    normalizeRoute(window.location.pathname),
+  const [route, setRoute] = useState<AppRoute>(() =>
+    parseRoute(window.location.pathname, window.location.search),
   );
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -51,25 +71,28 @@ export default function App() {
   // Browser back/forward navigation support
   useEffect(() => {
     const onPopState = () => {
-      setRoute(normalizeRoute(window.location.pathname));
+      setRoute(parseRoute(window.location.pathname, window.location.search));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const navigate = (path: string) => {
-    const target = normalizeRoute(path);
-    if (window.location.pathname !== target) {
-      window.history.pushState({}, '', target);
+    const resolved = new URL(path, window.location.origin);
+    const nextUrl = `${resolved.pathname}${resolved.search}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== nextUrl) {
+      window.history.pushState({}, '', nextUrl);
     }
-    setRoute(target);
+    setRoute(parseRoute(resolved.pathname, resolved.search));
     window.scrollTo({top: 0, behavior: 'instant'});
   };
 
   return (
     <ErrorBoundary>
-      {route === '/print' ? (
+      {route.page === 'print' ? (
         <CustomerPrintPage
+          shopId={route.shopId}
           darkMode={darkMode}
           onToggleDark={() => setDarkMode((d) => !d)}
           onNavigate={navigate}

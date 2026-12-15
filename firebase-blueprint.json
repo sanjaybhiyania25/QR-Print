@@ -1,10 +1,92 @@
 {
   "entities": {
-    "PrintOrder": {
-      "title": "PrintOrder",
-      "description": "A customer print job submitted via the QR Print page.",
+    "ShopPublicDoc": {
+      "title": "ShopPublicDoc",
+      "description": "Publicly readable per-shop settings (shop name, page rates, UPI ID) keyed by owner UID.",
       "type": "object",
       "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the shop owner (matches document ID)",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "shopName": {
+          "type": "string",
+          "description": "Print shop or CSC name",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "bwRate": {
+          "type": "number",
+          "description": "Black and white print rate per page in INR"
+        },
+        "colorRate": {
+          "type": "number",
+          "description": "Color print rate per page in INR"
+        },
+        "upiId": {
+          "type": "string",
+          "description": "Shop UPI ID for customer payments",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "shopName",
+        "bwRate",
+        "colorRate",
+        "upiId",
+        "updatedAt"
+      ]
+    },
+    "ShopPrivateConfig": {
+      "title": "ShopPrivateConfig",
+      "description": "Owner-only security configuration including hashed dashboard PIN.",
+      "type": "object",
+      "properties": {
+        "pinHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of the owner dashboard PIN",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the shop owner",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last PIN update"
+        }
+      },
+      "required": [
+        "pinHash",
+        "ownerUid",
+        "updatedAt"
+      ]
+    },
+    "PrintOrder": {
+      "title": "PrintOrder",
+      "description": "A customer print job submitted via a specific shop's QR Print page.",
+      "type": "object",
+      "properties": {
+        "shopId": {
+          "type": "string",
+          "description": "Owner UID of the target print shop",
+          "minLength": 1,
+          "maxLength": 128
+        },
         "name": {
           "type": "string",
           "description": "Customer display name",
@@ -89,6 +171,7 @@
         }
       },
       "required": [
+        "shopId",
         "name",
         "orderNumber",
         "fileName",
@@ -104,114 +187,20 @@
         "fileDeleted",
         "createdAt"
       ]
-    },
-    "ShopPublicConfig": {
-      "title": "ShopPublicConfig",
-      "description": "Publicly readable shop name, page printing rates, and UPI payment handle.",
-      "type": "object",
-      "properties": {
-        "shopName": {
-          "type": "string",
-          "description": "Print shop or CSC name",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "bwRate": {
-          "type": "number",
-          "description": "Black and white print rate per page in INR"
-        },
-        "colorRate": {
-          "type": "number",
-          "description": "Color print rate per page in INR"
-        },
-        "upiId": {
-          "type": "string",
-          "description": "Shop UPI ID for customer payments",
-          "minLength": 0,
-          "maxLength": 100
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update"
-        }
-      },
-      "required": [
-        "shopName",
-        "bwRate",
-        "colorRate",
-        "upiId",
-        "updatedAt"
-      ]
-    },
-    "ShopPrivateConfig": {
-      "title": "ShopPrivateConfig",
-      "description": "Owner-only shop security configuration including hashed dashboard PIN.",
-      "type": "object",
-      "properties": {
-        "pinHash": {
-          "type": "string",
-          "description": "SHA-256 hex digest of the owner dashboard PIN",
-          "minLength": 64,
-          "maxLength": 64,
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "ownerUid": {
-          "type": "string",
-          "description": "Firebase UID of the shop owner",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last PIN update"
-        }
-      },
-      "required": [
-        "pinHash",
-        "ownerUid",
-        "updatedAt"
-      ]
-    },
-    "AdminMember": {
-      "title": "AdminMember",
-      "description": "Trusted shop operator document allowing dashboard access.",
-      "type": "object",
-      "properties": {
-        "role": {
-          "type": "string",
-          "enum": ["owner"]
-        },
-        "addedBy": {
-          "type": "string",
-          "description": "UID of primary shop owner who authorized this operator"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when operator was authorized"
-        }
-      },
-      "required": ["role", "addedBy", "createdAt"]
     }
   },
   "firestore": {
-    "/orders/{orderId}": {
-      "schema": { "$ref": "#/entities/PrintOrder" },
-      "description": "Live print order queue; customers create orders without login, signed-in shop owner reads, updates, and deletes."
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/ShopPublicDoc" },
+      "description": "Per-shop public branding, rates, and UPI ID readable via QR scan and editable only by the shop owner (shopId == uid)."
     },
-    "/shopConfig/public": {
-      "schema": { "$ref": "#/entities/ShopPublicConfig" },
-      "description": "Public shop rates and UPI ID readable by customers on /print and editable by signed-in shop owner."
-    },
-    "/shopConfig/private": {
+    "/shops/{shopId}/private/security": {
       "schema": { "$ref": "#/entities/ShopPrivateConfig" },
-      "description": "Private owner PIN hash isolated from public customer reads."
+      "description": "Per-shop private owner PIN hash readable and writable only by the shop owner."
     },
-    "/admins/{adminUid}": {
-      "schema": { "$ref": "#/entities/AdminMember" },
-      "description": "Allowlist of authorized shop owner UIDs."
+    "/shops/{shopId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PrintOrder" },
+      "description": "Per-shop isolated print order queue; customers create orders for the scanned shopId, only that shop's owner reads, updates, and deletes."
     }
   }
 }
