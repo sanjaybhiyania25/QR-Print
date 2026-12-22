@@ -3,12 +3,10 @@ export type ScannerLang = 'hi' | 'en';
 export interface ScannerStrings {
   title: string;
   cancel: string;
-  detectingEdges: string;
+  preparingImage: string;
   loadingEngine: string;
   engineFallback: string;
-  documentDetected: string;
   holdSteady: string;
-  noEdgesFallback: string;
   capture: string;
   flashOn: string;
   flashOff: string;
@@ -20,6 +18,7 @@ export interface ScannerStrings {
   useCameraInput: string;
   chooseFromGallery: string;
   retake: string;
+  resetCrop: string;
   rotate90: string;
   applyCrop: string;
   cropTitle: string;
@@ -60,12 +59,10 @@ export interface ScannerStrings {
 const HI_STRINGS: ScannerStrings = {
   title: 'दस्तावेज़ स्कैनर',
   cancel: 'रद्द करें',
-  detectingEdges: 'किनारे खोजे जा रहे हैं…',
+  preparingImage: 'फ़ोटो तैयार हो रही है…',
   loadingEngine: 'स्कैनर इंजन तैयार हो रहा है…',
   engineFallback: 'मैन्युअल क्रॉप मोड सक्रिय है (इंटरनेट धीमा है)।',
-  documentDetected: 'दस्तावेज़ मिला — फ़ोटो लें',
   holdSteady: 'दस्तावेज़ को फ़्रेम में सीधा रखें',
-  noEdgesFallback: 'किनारे स्वतः नहीं मिले। कृपया चारों कोनों को हाथ से सेट करें।',
   capture: 'कैप्चर',
   flashOn: 'फ़्लैश चालू',
   flashOff: 'फ़्लैश बंद',
@@ -79,10 +76,11 @@ const HI_STRINGS: ScannerStrings = {
   useCameraInput: 'कैमरे से फ़ोटो लें',
   chooseFromGallery: 'गैलरी से चुनें',
   retake: 'दोबारा लें',
+  resetCrop: 'रीसेट',
   rotate90: '90° घुमाएँ',
   applyCrop: 'क्रॉप लागू करें',
   cropTitle: 'किनारे सेट करें',
-  cropHint: 'सफ़ेद/हरे बिंदुओं को खींचकर कागज़ के चारों कोने मिलाएँ।',
+  cropHint: 'किसी भी कोने को खींचें — सटीक सेटिंग के लिए ऊपर ज़ूम दिखेगा।',
   filterTitle: 'फ़िल्टर और चमक',
   filterOriginal: 'असली',
   filterAuto: 'ऑटो एन्हांस',
@@ -119,12 +117,10 @@ const HI_STRINGS: ScannerStrings = {
 const EN_STRINGS: ScannerStrings = {
   title: 'Document Scanner',
   cancel: 'Cancel',
-  detectingEdges: 'Detecting edges…',
+  preparingImage: 'Preparing image…',
   loadingEngine: 'Loading scanner engine…',
   engineFallback: 'Manual crop mode active (slow network).',
-  documentDetected: 'Document detected — tap Capture',
   holdSteady: 'Hold document flat inside the frame',
-  noEdgesFallback: 'No document edges detected. Drag the 4 corners manually.',
   capture: 'Capture',
   flashOn: 'Flash On',
   flashOff: 'Flash Off',
@@ -138,10 +134,11 @@ const EN_STRINGS: ScannerStrings = {
   useCameraInput: 'Take Photo',
   chooseFromGallery: 'Choose from Gallery',
   retake: 'Retake',
+  resetCrop: 'Reset',
   rotate90: 'Rotate 90°',
   applyCrop: 'Apply Crop',
   cropTitle: 'Adjust Corners',
-  cropHint: 'Drag the 4 corner handles to align with the paper edges.',
+  cropHint: 'Drag any corner handle — a zoom magnifier appears while dragging.',
   filterTitle: 'Enhance & Filter',
   filterOriginal: 'Original',
   filterAuto: 'Auto Enhance',

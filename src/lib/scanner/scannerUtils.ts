@@ -1,5 +1,5 @@
 import {jsPDF} from 'jspdf';
-import {getLoadedOpenCv, type OpenCvInstance} from './opencvLoader';
+import {getLoadedOpenCv} from './opencvLoader';
 
 export interface Point2D {
   /** Normalized 0..1 coordinates relative to image width/height */
@@ -11,7 +11,7 @@ export type ScanFilterType = 'original' | 'auto' | 'bw' | 'grayscale' | 'magic';
 
 export interface ScannedPage {
   id: string;
-  /** Original captured (possibly rotated) data URL for re-cropping */
+  /** Original captured (EXIF-corrected / rotated) data URL for re-cropping */
   sourceDataUrl: string;
   /** 4 normalized corner points [TL, TR, BR, BL] */
   corners: [Point2D, Point2D, Point2D, Point2D];
@@ -23,16 +23,17 @@ export interface ScannedPage {
   filter: ScanFilterType;
   brightness: number; // -50..50
   contrast: number; // -50..50
-  autoDetected: boolean;
   width: number;
   height: number;
 }
 
 export const MAX_SCAN_LONG_SIDE = 1600;
 export const SCAN_JPEG_QUALITY = 0.8;
+export const FALLBACK_INSET_RATIO = 0.05; // 5% inside the image edges
 
-export function getFullImageQuad(): [Point2D, Point2D, Point2D, Point2D] {
-  const m = 0.04;
+/** Returns a safe fallback crop box placed 5% inside the image edges. */
+export function getFallbackInsetQuad(): [Point2D, Point2D, Point2D, Point2D] {
+  const m = FALLBACK_INSET_RATIO;
   return [
     {x: m, y: m},
     {x: 1 - m, y: m},
@@ -40,6 +41,9 @@ export function getFullImageQuad(): [Point2D, Point2D, Point2D, Point2D] {
     {x: m, y: 1 - m},
   ];
 }
+
+// Keep alias for compatibility
+export const getFullImageQuad = getFallbackInsetQuad;
 
 export function createPageId(): string {
   return `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -54,36 +58,194 @@ function clampByte(val: number): number {
 }
 
 /**
- * Orders 4 arbitrary points into [Top-Left, Top-Right, Bottom-Right, Bottom-Left].
+ * Yields to the browser paint loop so loaders ("Detecting...") appear immediately
+ * on Android Chrome before OpenCV WASM runs.
+ */
+export function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => {
+      window.setTimeout(resolve, 16);
+    });
+  });
+}
+
+/**
+ * Orders 4 arbitrary corner points as [Top-Left, Top-Right, Bottom-Right, Bottom-Left].
+ * Uses centroid-angle sorting as a sanity guard against crossed/degenerate quads.
  */
 export function orderQuadPoints(
   pts: Point2D[],
 ): [Point2D, Point2D, Point2D, Point2D] {
-  const sums = pts.map((p) => p.x + p.y);
-  const diffs = pts.map((p) => p.y - p.x);
+  const clean = pts.slice(0, 4).map((p) => ({
+    x: clamp(p.x, 0, 1),
+    y: clamp(p.y, 0, 1),
+  }));
 
-  const tl = pts[sums.indexOf(Math.min(...sums))];
-  const br = pts[sums.indexOf(Math.max(...sums))];
-  const tr = pts[diffs.indexOf(Math.min(...diffs))];
-  const bl = pts[diffs.indexOf(Math.max(...diffs))];
+  // Standard sum/diff heuristic for rectangle-like quads
+  const sums = clean.map((p) => p.x + p.y);
+  const diffs = clean.map((p) => p.y - p.x);
+
+  const tlIdx = sums.indexOf(Math.min(...sums));
+  const brIdx = sums.indexOf(Math.max(...sums));
+  const trIdx = diffs.indexOf(Math.min(...diffs));
+  const blIdx = diffs.indexOf(Math.max(...diffs));
+
+  const uniqueIndices = new Set([tlIdx, trIdx, brIdx, blIdx]);
+  if (uniqueIndices.size === 4) {
+    return [clean[tlIdx], clean[trIdx], clean[brIdx], clean[blIdx]];
+  }
+
+  // Fallback for strongly tilted quads: sort clockwise around centroid, then start at TL
+  const cx = clean.reduce((s, p) => s + p.x, 0) / 4;
+  const cy = clean.reduce((s, p) => s + p.y, 0) / 4;
+  const sorted = [...clean].sort(
+    (a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx),
+  );
+
+  // Rotate array so the point with smallest (x + y) is first (TL)
+  let start = 0;
+  let minSum = Infinity;
+  for (let i = 0; i < sorted.length; i++) {
+    const s = sorted[i].x + sorted[i].y;
+    if (s < minSum) {
+      minSum = s;
+      start = i;
+    }
+  }
 
   return [
-    {x: clamp(tl.x, 0, 1), y: clamp(tl.y, 0, 1)},
-    {x: clamp(tr.x, 0, 1), y: clamp(tr.y, 0, 1)},
-    {x: clamp(br.x, 0, 1), y: clamp(br.y, 0, 1)},
-    {x: clamp(bl.x, 0, 1), y: clamp(bl.y, 0, 1)},
+    sorted[start % 4],
+    sorted[(start + 1) % 4],
+    sorted[(start + 2) % 4],
+    sorted[(start + 3) % 4],
   ];
 }
 
-export function isValidQuad(pts: Point2D[]): boolean {
-  if (pts.length !== 4) return false;
-  // Ensure minimum area via shoelace formula (>= 6% of unit square)
+export function computeQuadAreaRatio(pts: Point2D[]): number {
+  if (pts.length !== 4) return 0;
   let area = 0;
   for (let i = 0; i < 4; i++) {
     const j = (i + 1) % 4;
     area += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
   }
-  return Math.abs(area) * 0.5 >= 0.06;
+  return Math.abs(area) * 0.5;
+}
+
+/**
+ * Reads JPEG EXIF Orientation tag (0x0112) from binary header (returns 1..8).
+ */
+async function readJpegExifOrientation(file: File): Promise<number> {
+  if (!file.type.includes('jpeg') && !/\.jpe?g$/i.test(file.name)) {
+    return 1;
+  }
+  try {
+    const slice = await file.slice(0, 65536).arrayBuffer();
+    const view = new DataView(slice);
+    if (view.byteLength < 4 || view.getUint16(0, false) !== 0xffd8) {
+      return 1;
+    }
+
+    let offset = 2;
+    while (offset + 4 <= view.byteLength) {
+      const marker = view.getUint16(offset, false);
+      offset += 2;
+      if (marker === 0xffe1) {
+        // APP1 segment
+        const length = view.getUint16(offset, false);
+        if (offset + 8 > view.byteLength) break;
+        // Check "Exif\0\0"
+        if (view.getUint32(offset + 2, false) !== 0x45786966) {
+          offset += length;
+          continue;
+        }
+        const tiffStart = offset + 8;
+        if (tiffStart + 8 > view.byteLength) break;
+        const littleEndian = view.getUint16(tiffStart, false) === 0x4949;
+        const ifdOffset = view.getUint32(tiffStart + 4, littleEndian);
+        const dirStart = tiffStart + ifdOffset;
+        if (dirStart + 2 > view.byteLength) break;
+
+        const tags = view.getUint16(dirStart, littleEndian);
+        for (let i = 0; i < tags; i++) {
+          const entryOffset = dirStart + 2 + i * 12;
+          if (entryOffset + 12 > view.byteLength) break;
+          if (view.getUint16(entryOffset, littleEndian) === 0x0112) {
+            return view.getUint16(entryOffset + 8, littleEndian);
+          }
+        }
+        return 1;
+      } else if ((marker & 0xff00) !== 0xff00) {
+        break;
+      } else {
+        const length = view.getUint16(offset, false);
+        offset += length;
+      }
+    }
+  } catch {
+    return 1;
+  }
+  return 1;
+}
+
+function drawImageWithExifOrientation(
+  img: HTMLImageElement,
+  orientation: number,
+  maxLongSide: number,
+): HTMLCanvasElement {
+  const natW = img.naturalWidth;
+  const natH = img.naturalHeight;
+  const swapDims = orientation >= 5 && orientation <= 8;
+
+  const orientedW = swapDims ? natH : natW;
+  const orientedH = swapDims ? natW : natH;
+
+  let scale = 1;
+  if (orientedW > maxLongSide || orientedH > maxLongSide) {
+    scale = Math.min(maxLongSide / orientedW, maxLongSide / orientedH);
+  }
+
+  const drawW = Math.max(1, Math.round(natW * scale));
+  const drawH = Math.max(1, Math.round(natH * scale));
+  const outW = swapDims ? drawH : drawW;
+  const outH = swapDims ? drawW : drawH;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d', {willReadFrequently: true});
+  if (!ctx) return canvas;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, outW, outH);
+
+  switch (orientation) {
+    case 2:
+      ctx.transform(-1, 0, 0, 1, drawW, 0);
+      break;
+    case 3:
+      ctx.transform(-1, 0, 0, -1, drawW, drawH);
+      break;
+    case 4:
+      ctx.transform(1, 0, 0, -1, 0, drawH);
+      break;
+    case 5:
+      ctx.transform(0, 1, 1, 0, 0, 0);
+      break;
+    case 6:
+      ctx.transform(0, 1, -1, 0, drawH, 0);
+      break;
+    case 7:
+      ctx.transform(0, -1, -1, 0, drawH, drawW);
+      break;
+    case 8:
+      ctx.transform(0, -1, 1, 0, 0, drawW);
+      break;
+    default:
+      break;
+  }
+
+  ctx.drawImage(img, 0, 0, drawW, drawH);
+  return canvas;
 }
 
 export function loadImageFromDataUrl(url: string): Promise<HTMLImageElement> {
@@ -96,14 +258,58 @@ export function loadImageFromDataUrl(url: string): Promise<HTMLImageElement> {
   });
 }
 
+/**
+ * Loads a phone photo File onto a canvas with guaranteed EXIF orientation handling.
+ * Uses createImageBitmap({ imageOrientation: 'from-image' }) when supported,
+ * with explicit binary EXIF transform fallback for older Android browsers/WebViews.
+ */
 export async function fileToNormalizedCanvas(
   file: File,
   maxLongSide = MAX_SCAN_LONG_SIDE,
 ): Promise<HTMLCanvasElement> {
+  // Fast modern path: createImageBitmap respects EXIF natively when requested
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, {
+        imageOrientation: 'from-image',
+      });
+      try {
+        let dstW = bitmap.width;
+        let dstH = bitmap.height;
+        if (dstW > maxLongSide || dstH > maxLongSide) {
+          const scale = Math.min(maxLongSide / dstW, maxLongSide / dstH);
+          dstW = Math.max(1, Math.round(dstW * scale));
+          dstH = Math.max(1, Math.round(dstH * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = dstW;
+        canvas.height = dstH;
+        const ctx = canvas.getContext('2d', {willReadFrequently: true});
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, dstW, dstH);
+          ctx.drawImage(bitmap, 0, 0, dstW, dstH);
+        }
+        return canvas;
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through to HTMLImageElement + manual EXIF parser
+    }
+  }
+
+  const orientation = await readJpegExifOrientation(file);
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await loadImageFromDataUrl(objectUrl);
-    return imageToCanvas(img, maxLongSide);
+    // Modern browsers already auto-orient <img>, so check if natural dimensions
+    // already reflect EXIF rotation to avoid double-rotating!
+    const swapDims = orientation >= 5 && orientation <= 8;
+    const isAlreadyPortraitOrAuto =
+      orientation === 1 || (swapDims && img.naturalHeight > img.naturalWidth);
+    const effectiveOrientation = isAlreadyPortraitOrAuto ? 1 : orientation;
+    return drawImageWithExifOrientation(img, effectiveOrientation, maxLongSide);
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -160,101 +366,8 @@ export function rotateCanvas90CW(src: HTMLCanvasElement): HTMLCanvasElement {
 }
 
 /**
- * Detects the largest 4-point document contour using OpenCV.js:
- * Grayscale -> GaussianBlur -> Canny -> Dilate -> findContours -> approxPolyDP.
- * Always deletes every OpenCV Mat/MatVector in `finally`.
- */
-export function detectDocumentQuadWithOpenCv(
-  sourceCanvas: HTMLCanvasElement,
-  cvInstance?: OpenCvInstance | null,
-  minAreaRatio = 0.14,
-): [Point2D, Point2D, Point2D, Point2D] | null {
-  const cv = cvInstance ?? getLoadedOpenCv();
-  if (!cv) return null;
-
-  // Downscale for fast contour detection on mobile CPUs
-  const detectCanvas = imageToCanvas(sourceCanvas, 520);
-  const imgArea = detectCanvas.width * detectCanvas.height;
-
-  const src = cv.imread(detectCanvas);
-  const gray = new cv.Mat();
-  const blurred = new cv.Mat();
-  const edges = new cv.Mat();
-  const dilated = new cv.Mat();
-  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
-  const contours = new cv.MatVector();
-  const hierarchy = new cv.Mat();
-
-  let bestQuad: Point2D[] | null = null;
-  let bestArea = imgArea * minAreaRatio;
-
-  try {
-    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
-    cv.Canny(blurred, edges, 55, 165);
-    cv.dilate(edges, dilated, kernel);
-    cv.findContours(
-      dilated,
-      contours,
-      hierarchy,
-      cv.RETR_LIST,
-      cv.CHAIN_APPROX_SIMPLE,
-    );
-
-    const count = contours.size();
-    for (let i = 0; i < count; i++) {
-      const contour = contours.get(i);
-      const approx = new cv.Mat();
-      try {
-        const area = cv.contourArea(contour);
-        if (area <= bestArea) continue;
-
-        const peri = cv.arcLength(contour, true);
-        cv.approxPolyDP(contour, approx, 0.02 * peri, true);
-
-        if (approx.rows === 4 && cv.isContourConvex(approx)) {
-          const pts: Point2D[] = [];
-          for (let r = 0; r < 4; r++) {
-            pts.push({
-              x: approx.data32S[r * 2] / detectCanvas.width,
-              y: approx.data32S[r * 2 + 1] / detectCanvas.height,
-            });
-          }
-          // Ignore quads that just hug the very outer image frame
-          const hugsBorder = pts.every(
-            (p) => p.x < 0.02 || p.x > 0.98 || p.y < 0.02 || p.y > 0.98,
-          );
-          if (!hugsBorder) {
-            bestArea = area;
-            bestQuad = pts;
-          }
-        }
-      } finally {
-        approx.delete();
-        contour.delete();
-      }
-    }
-  } catch {
-    return null;
-  } finally {
-    src.delete();
-    gray.delete();
-    blurred.delete();
-    edges.delete();
-    dilated.delete();
-    kernel.delete();
-    contours.delete();
-    hierarchy.delete();
-  }
-
-  if (!bestQuad) return null;
-  const ordered = orderQuadPoints(bestQuad);
-  return isValidQuad(ordered) ? ordered : null;
-}
-
-/**
- * Applies a perspective transform using OpenCV.js to flatten the document.
- * Falls back to bounding-box crop if OpenCV is unavailable.
+ * Applies OpenCV getPerspectiveTransform + warpPerspective to output a flat,
+ * straightened top-down document canvas. Falls back to bounding-box crop if needed.
  */
 export function warpDocumentPerspective(
   sourceCanvas: HTMLCanvasElement,
@@ -334,7 +447,7 @@ export function warpDocumentPerspective(
     }
   }
 
-  // Fallback: simple bounding-box crop when OpenCV isn't loaded
+  // Fallback bounding-box crop when OpenCV isn't available
   const minX = Math.max(0, Math.floor(Math.min(tl.x, tr.x, br.x, bl.x)));
   const minY = Math.max(0, Math.floor(Math.min(tl.y, tr.y, br.y, bl.y)));
   const maxX = Math.min(w, Math.ceil(Math.max(tl.x, tr.x, br.x, bl.x)));
@@ -363,9 +476,13 @@ export function warpDocumentPerspective(
 }
 
 /**
- * Pure JS integral-image adaptive threshold fallback (matches scanner B&W look).
+ * Pure JS integral-image adaptive threshold fallback (clean scanner B&W look).
  */
-function applyJsAdaptiveThreshold(canvas: HTMLCanvasElement, radius = 12, cOffset = 10): void {
+function applyJsAdaptiveThreshold(
+  canvas: HTMLCanvasElement,
+  radius = 12,
+  cOffset = 10,
+): void {
   const ctx = canvas.getContext('2d', {willReadFrequently: true});
   if (!ctx) return;
   const {width: w, height: h} = canvas;
@@ -374,7 +491,9 @@ function applyJsAdaptiveThreshold(canvas: HTMLCanvasElement, radius = 12, cOffse
 
   const gray = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) {
-    gray[i] = Math.round(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
+    gray[i] = Math.round(
+      0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2],
+    );
   }
 
   const stride = w + 1;
@@ -412,7 +531,12 @@ function applyJsAdaptiveThreshold(canvas: HTMLCanvasElement, radius = 12, cOffse
   ctx.putImageData(imgData, 0, 0);
 }
 
-function applyUnsharpMask(data: Uint8ClampedArray, w: number, h: number, strength = 0.35): void {
+function applyUnsharpMask(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  strength = 0.35,
+): void {
   const copy = new Uint8ClampedArray(data);
   const center = 1 + 4 * strength;
   const side = -strength;
@@ -426,7 +550,8 @@ function applyUnsharpMask(data: Uint8ClampedArray, w: number, h: number, strengt
       for (let c = 0; c < 3; c++) {
         data[idx + c] = clampByte(
           copy[idx + c] * center +
-            (copy[up + c] + copy[down + c] + copy[left + c] + copy[right + c]) * side,
+            (copy[up + c] + copy[down + c] + copy[left + c] + copy[right + c]) *
+              side,
         );
       }
     }
@@ -435,7 +560,7 @@ function applyUnsharpMask(data: Uint8ClampedArray, w: number, h: number, strengt
 
 /**
  * Applies the selected document scanner filter + brightness/contrast adjustments
- * onto a new canvas, keeping memory clean.
+ * onto a new canvas, keeping OpenCV memory strictly cleaned up.
  */
 export function applyScannerFilter(
   croppedCanvas: HTMLCanvasElement,
@@ -454,7 +579,6 @@ export function applyScannerFilter(
   const cFactor = (100 + contrast * 1.4) / 100;
 
   if (filter === 'bw') {
-    // Apply user brightness/contrast pre-pass before thresholding
     if (brightness !== 0 || contrast !== 0) {
       const pre = ctx.getImageData(0, 0, out.width, out.height);
       const pd = pre.data;
@@ -476,7 +600,10 @@ export function applyScannerFilter(
       try {
         cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
         cv.medianBlur(gray, smooth, 3);
-        const blockSize = Math.max(15, Math.min(31, (Math.round(Math.min(out.width, out.height) / 55) | 1)));
+        const blockSize = Math.max(
+          15,
+          Math.min(31, Math.round(Math.min(out.width, out.height) / 55) | 1),
+        );
         cv.adaptiveThreshold(
           smooth,
           thresh,
@@ -518,22 +645,20 @@ export function applyScannerFilter(
     }
     applyUnsharpMask(d, out.width, out.height, 0.2);
   } else if (filter === 'auto') {
-    // Clean document enhancement: brighten paper, deepen ink, sharpen text
     for (let i = 0; i < d.length; i += 4) {
-      const r = clampByte((d[i] - 128) * (cFactor * 1.24) + 128 + bShift + 14);
-      const g = clampByte((d[i + 1] - 128) * (cFactor * 1.24) + 128 + bShift + 14);
-      const b = clampByte((d[i + 2] - 128) * (cFactor * 1.24) + 128 + bShift + 14);
-      d[i] = r;
-      d[i + 1] = g;
-      d[i + 2] = b;
+      d[i] = clampByte((d[i] - 128) * (cFactor * 1.24) + 128 + bShift + 14);
+      d[i + 1] = clampByte((d[i + 1] - 128) * (cFactor * 1.24) + 128 + bShift + 14);
+      d[i + 2] = clampByte((d[i + 2] - 128) * (cFactor * 1.24) + 128 + bShift + 14);
     }
     applyUnsharpMask(d, out.width, out.height, 0.35);
   } else if (filter === 'magic') {
-    // Magic Color: estimate white point (92nd percentile luminance) & boost vibrancy
     const hist = new Uint32Array(256);
     const totalPixels = out.width * out.height;
     for (let i = 0; i < d.length; i += 4) {
-      const l = Math.min(255, Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]));
+      const l = Math.min(
+        255,
+        Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]),
+      );
       hist[l]++;
     }
     let acc = 0;
@@ -552,7 +677,6 @@ export function applyScannerFilter(
       let r = d[i] * whiteGain;
       let g = d[i + 1] * whiteGain;
       let b = d[i + 2] * whiteGain;
-      // Lift near-white paper cleanly to pure white
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       if (lum > 225) {
         const pull = Math.min(1, (lum - 225) / 28);
@@ -569,14 +693,11 @@ export function applyScannerFilter(
       d[i + 2] = clampByte((b - 128) * (cFactor * 1.16) + 128 + bShift);
     }
     applyUnsharpMask(d, out.width, out.height, 0.3);
-  } else {
-    // Original + optional manual brightness/contrast adjustments
-    if (brightness !== 0 || contrast !== 0) {
-      for (let i = 0; i < d.length; i += 4) {
-        d[i] = clampByte((d[i] - 128) * cFactor + 128 + bShift);
-        d[i + 1] = clampByte((d[i + 1] - 128) * cFactor + 128 + bShift);
-        d[i + 2] = clampByte((d[i + 2] - 128) * cFactor + 128 + bShift);
-      }
+  } else if (brightness !== 0 || contrast !== 0) {
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = clampByte((d[i] - 128) * cFactor + 128 + bShift);
+      d[i + 1] = clampByte((d[i + 1] - 128) * cFactor + 128 + bShift);
+      d[i + 2] = clampByte((d[i + 2] - 128) * cFactor + 128 + bShift);
     }
   }
 
@@ -657,7 +778,16 @@ export async function buildScannedPdf(
 
     const offsetX = (pageW - drawW) / 2;
     const offsetY = (pageH - drawH) / 2;
-    pdf.addImage(jpegDataUrl, 'JPEG', offsetX, offsetY, drawW, drawH, undefined, 'FAST');
+    pdf.addImage(
+      jpegDataUrl,
+      'JPEG',
+      offsetX,
+      offsetY,
+      drawW,
+      drawH,
+      undefined,
+      'FAST',
+    );
 
     onProgress?.(Math.round(((i + 1) / pages.length) * 100));
   }

@@ -1,4 +1,4 @@
-// Dynamically loads OpenCV.js from a CDN once per session and manages safe typed access.
+// Dynamically loads OpenCV.js from the official CDN once per session with safe typed access.
 
 export interface OpenCvMat {
   rows: number;
@@ -28,9 +28,11 @@ export interface OpenCvInstance {
   CHAIN_APPROX_SIMPLE: number;
   ADAPTIVE_THRESH_GAUSSIAN_C: number;
   THRESH_BINARY: number;
+  THRESH_OTSU: number;
   INTER_LINEAR: number;
   BORDER_CONSTANT: number;
   MORPH_RECT: number;
+  MORPH_CLOSE: number;
   imread(canvas: HTMLCanvasElement): OpenCvMat;
   imshow(canvas: HTMLCanvasElement, mat: OpenCvMat): void;
   cvtColor(src: OpenCvMat, dst: OpenCvMat, code: number): void;
@@ -46,9 +48,24 @@ export interface OpenCvInstance {
     dst: OpenCvMat,
     threshold1: number,
     threshold2: number,
+    apertureSize?: number,
+    L2gradient?: boolean,
   ): void;
   getStructuringElement(shape: number, ksize: unknown): OpenCvMat;
   dilate(src: OpenCvMat, dst: OpenCvMat, kernel: OpenCvMat): void;
+  morphologyEx(
+    src: OpenCvMat,
+    dst: OpenCvMat,
+    op: number,
+    kernel: OpenCvMat,
+  ): void;
+  threshold(
+    src: OpenCvMat,
+    dst: OpenCvMat,
+    thresh: number,
+    maxval: number,
+    type: number,
+  ): number;
   findContours(
     image: OpenCvMat,
     contours: OpenCvMatVector,
@@ -111,7 +128,7 @@ function isOpenCvReady(): boolean {
   return Boolean(window.cv && typeof window.cv.Mat === 'function');
 }
 
-function loadFromScriptUrl(url: string, timeoutMs = 20000): Promise<OpenCvInstance> {
+function loadFromScriptUrl(url: string, timeoutMs = 22000): Promise<OpenCvInstance> {
   return new Promise((resolve, reject) => {
     if (isOpenCvReady() && window.cv) {
       resolve(window.cv);
@@ -147,12 +164,11 @@ function loadFromScriptUrl(url: string, timeoutMs = 20000): Promise<OpenCvInstan
       reject(new Error(reason));
     };
 
-    // Poll because some builds initialize synchronously or overwrite onRuntimeInitialized
     pollTimer = window.setInterval(() => {
       if (isOpenCvReady()) {
         finishOk();
       }
-    }, 120);
+    }, 100);
 
     timeoutTimer = window.setTimeout(() => {
       finishErr('OpenCV load timeout');
@@ -181,7 +197,7 @@ function loadFromScriptUrl(url: string, timeoutMs = 20000): Promise<OpenCvInstan
 }
 
 /**
- * Loads OpenCV.js lazily from CDN with fallback mirror.
+ * Loads OpenCV.js lazily from the official CDN with fallback mirror.
  * Reuses a single promise across calls.
  */
 export function loadOpenCv(): Promise<OpenCvInstance> {

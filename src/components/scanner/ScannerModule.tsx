@@ -13,6 +13,7 @@ import {
   Images,
   Loader2,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   SlidersHorizontal,
   Sparkles,
@@ -25,9 +26,8 @@ import {
   buildScannedPdf,
   createPageId,
   dataUrlToCompressedJpegFile,
-  detectDocumentQuadWithOpenCv,
   fileToNormalizedCanvas,
-  getFullImageQuad,
+  getFallbackInsetQuad,
   imageToCanvas,
   loadImageFromDataUrl,
   MAX_SCAN_LONG_SIDE,
@@ -37,6 +37,7 @@ import {
   type ScanFilterType,
   type ScannedPage,
   warpDocumentPerspective,
+  yieldToMainThread,
 } from '../../lib/scanner/scannerUtils';
 import {ManualCropStage} from './ManualCropStage';
 import {getScannerStrings, type ScannerLang} from './scannerCopy';
@@ -66,7 +67,6 @@ interface ActiveDraft {
   sourceWidth: number;
   sourceHeight: number;
   corners: [Point2D, Point2D, Point2D, Point2D];
-  autoDetected: boolean;
   croppedDataUrl: string;
   filteredDataUrl: string;
   filter: ScanFilterType;
@@ -101,21 +101,16 @@ export function ScannerModule({
 
   // Camera state
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const detectLoopTimerRef = useRef<number | null>(null);
-  const lastLiveQuadRef = useRef<[Point2D, Point2D, Point2D, Point2D] | null>(null);
 
   const [facingMode, setFacingMode] = useState<FacingMode>('environment');
   const [cameraError, setCameraError] = useState<'none' | 'denied' | 'unsupported'>('none');
   const [cameraStarting, setCameraStarting] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
-  const [liveDocDetected, setLiveDocDetected] = useState(false);
 
   // Processing / progress states
   const [statusMessage, setStatusMessage] = useState('');
-  const [cropNotice, setCropNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportError, setExportError] = useState('');
@@ -127,12 +122,8 @@ export function ScannerModule({
   const cameraFileInputRef = useRef<HTMLInputElement | null>(null);
   const galleryFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Stop camera stream & detection loop cleanly
+  // Stop camera stream cleanly
   const stopCamera = useCallback(() => {
-    if (detectLoopTimerRef.current !== null) {
-      window.clearInterval(detectLoopTimerRef.current);
-      detectLoopTimerRef.current = null;
-    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
         try {
@@ -146,15 +137,8 @@ export function ScannerModule({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-    const overlay = overlayCanvasRef.current;
-    if (overlay) {
-      const ctx = overlay.getContext('2d');
-      ctx?.clearRect(0, 0, overlay.width, overlay.height);
-    }
     setTorchOn(false);
     setTorchSupported(false);
-    setLiveDocDetected(false);
-    lastLiveQuadRef.current = null;
   }, []);
 
   // Reset modal state whenever opened or closed
@@ -165,7 +149,6 @@ export function ScannerModule({
       setPages([]);
       setDraft(null);
       setStatusMessage('');
-      setCropNotice('');
       setExportError('');
       setBusy(false);
       setExportProgress(0);
@@ -193,80 +176,6 @@ export function ScannerModule({
       stopCamera();
     };
   }, [open, stopCamera]);
-
-  // Draw live green outline over the detected document in real time
-  const drawLiveQuadOverlay = useCallback(
-    (quad: [Point2D, Point2D, Point2D, Point2D] | null) => {
-      const canvas = overlayCanvasRef.current;
-      const video = videoRef.current;
-      if (!canvas || !video) return;
-
-      const rect = video.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const targetW = Math.round(rect.width * dpr);
-      const targetH = Math.round(rect.height * dpr);
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.clearRect(0, 0, targetW, targetH);
-
-      if (!quad || video.videoWidth <= 0 || video.videoHeight <= 0) return;
-
-      // Map normalized video coordinates onto the object-cover viewport
-      const videoRatio = video.videoWidth / video.videoHeight;
-      const viewRatio = targetW / targetH;
-      let renderW = targetW;
-      let renderH = targetH;
-      let offsetX = 0;
-      let offsetY = 0;
-      if (videoRatio > viewRatio) {
-        renderH = targetH;
-        renderW = targetH * videoRatio;
-        offsetX = (targetW - renderW) / 2;
-      } else {
-        renderW = targetW;
-        renderH = targetW / videoRatio;
-        offsetY = (targetH - renderH) / 2;
-      }
-
-      const mapped = quad.map((p) => ({
-        x: offsetX + p.x * renderW,
-        y: offsetY + p.y * renderH,
-      }));
-
-      ctx.beginPath();
-      ctx.moveTo(mapped[0].x, mapped[0].y);
-      ctx.lineTo(mapped[1].x, mapped[1].y);
-      ctx.lineTo(mapped[2].x, mapped[2].y);
-      ctx.lineTo(mapped[3].x, mapped[3].y);
-      ctx.closePath();
-
-      ctx.fillStyle = 'rgba(34, 197, 94, 0.16)';
-      ctx.fill();
-      ctx.lineWidth = Math.max(3, 3.2 * dpr);
-      ctx.strokeStyle = '#22c55e';
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-
-      // Crisp corner dots
-      for (const pt of mapped) {
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 6 * dpr, 0, Math.PI * 2);
-        ctx.fillStyle = '#22c55e';
-        ctx.fill();
-        ctx.lineWidth = 2 * dpr;
-        ctx.strokeStyle = '#ffffff';
-        ctx.stroke();
-      }
-    },
-    [],
-  );
 
   // Start rear camera stream whenever step === 'camera'
   useEffect(() => {
@@ -320,31 +229,6 @@ export function ScannerModule({
         } else {
           setTorchSupported(false);
         }
-
-        // Real-time document edge detection loop (~5 fps)
-        const analysisCanvas = document.createElement('canvas');
-        detectLoopTimerRef.current = window.setInterval(() => {
-          const v = videoRef.current;
-          const cv = getLoadedOpenCv();
-          if (!v || !cv || v.readyState < 2 || v.videoWidth <= 0) {
-            return;
-          }
-
-          const maxAnalysis = 320;
-          const scale = Math.min(maxAnalysis / v.videoWidth, maxAnalysis / v.videoHeight);
-          const aw = Math.max(40, Math.round(v.videoWidth * scale));
-          const ah = Math.max(40, Math.round(v.videoHeight * scale));
-          analysisCanvas.width = aw;
-          analysisCanvas.height = ah;
-          const actx = analysisCanvas.getContext('2d', {willReadFrequently: true});
-          if (!actx) return;
-          actx.drawImage(v, 0, 0, aw, ah);
-
-          const detected = detectDocumentQuadWithOpenCv(analysisCanvas, cv, 0.14);
-          lastLiveQuadRef.current = detected;
-          setLiveDocDetected(Boolean(detected));
-          drawLiveQuadOverlay(detected);
-        }, 220);
       } catch (err) {
         if (!cancelled) {
           const name = err instanceof Error ? err.name : '';
@@ -365,7 +249,7 @@ export function ScannerModule({
       cancelled = true;
       stopCamera();
     };
-  }, [open, step, facingMode, stopCamera, drawLiveQuadOverlay]);
+  }, [open, step, facingMode, stopCamera]);
 
   const handleToggleTorch = async () => {
     const stream = streamRef.current;
@@ -383,33 +267,12 @@ export function ScannerModule({
     }
   };
 
-  // Process a captured or chosen canvas -> run OpenCV edge detection -> open Manual Adjust screen
+  // Process a captured or chosen canvas and open the Manual Adjust screen
   const processCapturedCanvas = useCallback(
-    async (canvas: HTMLCanvasElement, hintQuad?: [Point2D, Point2D, Point2D, Point2D] | null) => {
+    (canvas: HTMLCanvasElement) => {
       stopCamera();
-      setBusy(true);
-      setStatusMessage(t.detectingEdges);
-      setCropNotice('');
-
       const sourceDataUrl = canvas.toDataURL('image/jpeg', 0.88);
-      let detectedQuad: [Point2D, Point2D, Point2D, Point2D] | null = hintQuad ?? null;
-
-      try {
-        if (!detectedQuad) {
-          const cv = getLoadedOpenCv();
-          if (cv) {
-            detectedQuad = detectDocumentQuadWithOpenCv(canvas, cv, 0.12);
-          }
-        }
-      } catch {
-        detectedQuad = null;
-      }
-
-      const autoDetected = Boolean(detectedQuad);
-      const corners = detectedQuad ?? getFullImageQuad();
-      if (!autoDetected) {
-        setCropNotice(t.noEdgesFallback);
-      }
+      const corners = getFallbackInsetQuad();
 
       setDraft({
         editingPageId: null,
@@ -417,7 +280,6 @@ export function ScannerModule({
         sourceWidth: canvas.width,
         sourceHeight: canvas.height,
         corners,
-        autoDetected,
         croppedDataUrl: sourceDataUrl,
         filteredDataUrl: sourceDataUrl,
         filter: 'auto',
@@ -429,15 +291,14 @@ export function ScannerModule({
       setStatusMessage('');
       setStep('crop');
     },
-    [stopCamera, t.detectingEdges, t.noEdgesFallback],
+    [stopCamera],
   );
 
-  const handleCaptureFrame = async () => {
+  const handleCaptureFrame = () => {
     const video = videoRef.current;
     if (!video || video.readyState < 2 || video.videoWidth <= 0) return;
     const capturedCanvas = imageToCanvas(video, MAX_SCAN_LONG_SIDE);
-    const liveHint = lastLiveQuadRef.current;
-    await processCapturedCanvas(capturedCanvas, liveHint);
+    processCapturedCanvas(capturedCanvas);
   };
 
   const handleFallbackFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -445,10 +306,12 @@ export function ScannerModule({
     e.target.value = '';
     if (!file) return;
     setBusy(true);
-    setStatusMessage(t.detectingEdges);
+    setStatusMessage(t.preparingImage);
+    await yieldToMainThread();
     try {
+      // EXIF-safe normalization for Android/iPhone photos
       const normalized = await fileToNormalizedCanvas(file, MAX_SCAN_LONG_SIDE);
-      await processCapturedCanvas(normalized, null);
+      processCapturedCanvas(normalized);
     } catch {
       setBusy(false);
       setStatusMessage('');
@@ -456,39 +319,46 @@ export function ScannerModule({
     }
   };
 
+  // Reset crop box cleanly to 5% inside the image edges
+  const handleResetCrop = () => {
+    if (!draft) return;
+    setDraft({
+      ...draft,
+      corners: getFallbackInsetQuad(),
+    });
+  };
+
   // Rotate captured photo 90 degrees clockwise on the crop screen
   const handleRotateDraft = async () => {
     if (!draft) return;
     setBusy(true);
-    setStatusMessage(t.detectingEdges);
+    setStatusMessage(t.preparingImage);
+    await yieldToMainThread();
     try {
       const img = await loadImageFromDataUrl(draft.sourceDataUrl);
       const srcCanvas = imageToCanvas(img, MAX_SCAN_LONG_SIDE);
       const rotated = rotateCanvas90CW(srcCanvas);
       const nextUrl = rotated.toDataURL('image/jpeg', 0.88);
-      const cv = getLoadedOpenCv();
-      const detected = cv ? detectDocumentQuadWithOpenCv(rotated, cv, 0.12) : null;
 
       setDraft({
         ...draft,
         sourceDataUrl: nextUrl,
         sourceWidth: rotated.width,
         sourceHeight: rotated.height,
-        corners: detected ?? getFullImageQuad(),
-        autoDetected: Boolean(detected),
+        corners: getFallbackInsetQuad(),
       });
-      setCropNotice(detected ? '' : t.noEdgesFallback);
     } finally {
       setBusy(false);
       setStatusMessage('');
     }
   };
 
-  // Apply perspective crop and jump to enhancement filter screen
+  // Apply perspective crop (OpenCV getPerspectiveTransform + warpPerspective) and move to filter step
   const handleApplyCrop = async () => {
     if (!draft) return;
     setBusy(true);
     setStatusMessage(t.applyingFilter);
+    await yieldToMainThread();
     try {
       const img = await loadImageFromDataUrl(draft.sourceDataUrl);
       const srcCanvas = imageToCanvas(img, MAX_SCAN_LONG_SIDE);
@@ -557,7 +427,6 @@ export function ScannerModule({
       filter: draft.filter,
       brightness: draft.brightness,
       contrast: draft.contrast,
-      autoDetected: draft.autoDetected,
       width: draft.sourceWidth,
       height: draft.sourceHeight,
     };
@@ -570,7 +439,6 @@ export function ScannerModule({
     });
     setDraft(null);
     croppedCanvasRef.current = null;
-    setCropNotice('');
     setStep('review');
   };
 
@@ -582,14 +450,12 @@ export function ScannerModule({
       sourceWidth: page.width,
       sourceHeight: page.height,
       corners: page.corners,
-      autoDetected: page.autoDetected,
       croppedDataUrl: page.croppedDataUrl,
       filteredDataUrl: page.filteredDataUrl,
       filter: page.filter,
       brightness: page.brightness,
       contrast: page.contrast,
     });
-    setCropNotice('');
     setStep('crop');
   };
 
@@ -602,7 +468,6 @@ export function ScannerModule({
       sourceWidth: page.width,
       sourceHeight: page.height,
       corners: page.corners,
-      autoDetected: page.autoDetected,
       croppedDataUrl: page.croppedDataUrl,
       filteredDataUrl: page.filteredDataUrl,
       filter: page.filter,
@@ -757,7 +622,7 @@ export function ScannerModule({
           <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center gap-4">
             <Loader2 className="w-10 h-10 text-[#f26b1d] animate-spin" />
             <div className="text-sm font-semibold text-white">
-              {statusMessage || t.detectingEdges}
+              {statusMessage || t.applyingFilter}
             </div>
             {exportProgress > 0 && (
               <div className="w-full max-w-xs space-y-1.5">
@@ -788,25 +653,11 @@ export function ScannerModule({
                     muted
                     className="w-full h-full object-cover"
                   />
-                  <canvas
-                    ref={overlayCanvasRef}
-                    className="absolute inset-0 w-full h-full pointer-events-none"
-                  />
 
                   {/* Subtle top status pill inside viewfinder */}
                   <div className="absolute top-3 inset-x-0 flex flex-col items-center gap-1.5 px-4 pointer-events-none">
-                    <div
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md transition-colors ${
-                        liveDocDetected
-                          ? 'bg-emerald-600/90 text-white'
-                          : 'bg-black/60 text-white/90'
-                      }`}
-                    >
-                      {cameraStarting
-                        ? t.loadingEngine
-                        : liveDocDetected
-                          ? t.documentDetected
-                          : t.holdSteady}
+                    <div className="px-3.5 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md bg-black/60 text-white/90">
+                      {cameraStarting ? t.loadingEngine : t.holdSteady}
                     </div>
                     {cvStatus === 'loading' && (
                       <div className="px-2.5 py-1 rounded-full bg-black/60 text-[11px] text-white/80 inline-flex items-center gap-1.5">
@@ -886,11 +737,7 @@ export function ScannerModule({
                       aria-label={t.capture}
                       className="w-[74px] h-[74px] rounded-full border-4 border-white bg-white/15 p-1.5 flex items-center justify-center active:scale-95 transition-transform disabled:opacity-50"
                     >
-                      <span
-                        className={`w-full h-full rounded-full transition-colors ${
-                          liveDocDetected ? 'bg-emerald-500' : 'bg-[#f26b1d]'
-                        }`}
-                      />
+                      <span className="w-full h-full rounded-full bg-[#f26b1d]" />
                     </button>
 
                     {/* Switch Front/Rear Camera */}
@@ -958,12 +805,22 @@ export function ScannerModule({
         {/* --- STEP 2: MANUAL ADJUST & CROP --- */}
         {step === 'crop' && draft && (
           <div className="flex-1 flex flex-col min-h-0 bg-[#0b0d11]">
-            <div className="px-4 py-2 text-center text-xs text-stone-300 bg-[#111317] border-b border-white/10 shrink-0">
-              {cropNotice ? (
-                <span className="text-amber-400 font-medium">{cropNotice}</span>
-              ) : (
-                <span>{t.cropHint}</span>
-              )}
+            <div className="px-3 py-2 flex items-center justify-between gap-2 bg-[#111317] border-b border-white/10 shrink-0">
+              <div className="text-xs leading-snug min-w-0 text-stone-300">
+                {t.cropHint}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(null);
+                  setStep('camera');
+                }}
+                className="px-2.5 h-8 rounded-lg border border-white/20 text-white/90 hover:bg-white/10 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>{t.retake}</span>
+              </button>
             </div>
 
             <div className="flex-1 min-h-0">
@@ -972,39 +829,39 @@ export function ScannerModule({
                 imageWidth={draft.sourceWidth}
                 imageHeight={draft.sourceHeight}
                 corners={draft.corners}
-                autoDetected={draft.autoDetected}
                 onCornersChange={(corners) => setDraft({...draft, corners})}
               />
             </div>
 
-            <div className="shrink-0 bg-[#111317] border-t border-white/10 px-4 py-3.5 pb-[max(0.9rem,env(safe-area-inset-bottom))]">
-              <div className="max-w-lg mx-auto grid grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraft(null);
-                    setCropNotice('');
-                    setStep('camera');
-                  }}
-                  className="h-12 rounded-xl border border-white/20 text-white hover:bg-white/10 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>{t.retake}</span>
-                </button>
+            <div className="shrink-0 bg-[#111317] border-t border-white/10 px-3 sm:px-4 py-3 pb-[max(0.9rem,env(safe-area-inset-bottom))]">
+              <div className="max-w-xl mx-auto space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleResetCrop}
+                    className="h-11 rounded-xl border border-white/20 text-white hover:bg-white/10 disabled:opacity-50 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{t.resetCrop}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleRotateDraft}
+                    className="h-11 rounded-xl border border-white/20 text-white hover:bg-white/10 disabled:opacity-50 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCw className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{t.rotate90}</span>
+                  </button>
+                </div>
 
                 <button
                   type="button"
-                  onClick={handleRotateDraft}
-                  className="h-12 rounded-xl border border-white/20 text-white hover:bg-white/10 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
-                >
-                  <RotateCw className="w-4 h-4" />
-                  <span>{t.rotate90}</span>
-                </button>
-
-                <button
-                  type="button"
+                  disabled={busy}
                   onClick={handleApplyCrop}
-                  className="h-12 rounded-xl bg-[#f26b1d] hover:bg-[#dc5b10] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
+                  className="w-full h-12 rounded-xl bg-[#f26b1d] hover:bg-[#dc5b10] disabled:opacity-50 text-white font-bold text-sm inline-flex items-center justify-center gap-2"
                 >
                   <Check className="w-4 h-4" />
                   <span>{t.applyCrop}</span>
