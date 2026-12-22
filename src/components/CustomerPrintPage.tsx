@@ -1,7 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
   Banknote,
-  Camera,
   CheckCircle2,
   CreditCard,
   ExternalLink,
@@ -18,7 +17,6 @@ import {
   Smartphone,
   Sparkles,
   Sun,
-  Trash2,
   Upload,
 } from 'lucide-react';
 import {getFriendlyHindiError} from '../lib/firebase';
@@ -41,7 +39,6 @@ import {
   type ShopPublicConfig,
 } from '../types';
 import {QrCodeCanvas} from './QrCodeCanvas';
-import {ScannerModule, type ScanCompleteResult} from './scanner/ScannerModule';
 import {SmartIdMaker} from './SmartIdMaker';
 
 interface CustomerPrintPageProps {
@@ -55,7 +52,6 @@ type PrintToolMode = 'document' | 'id-maker';
 
 interface SubmittedReceipt {
   orderNumber: string;
-  extraOrderNumbers?: string[];
   name: string;
   fileName: string;
   pages: number;
@@ -95,14 +91,6 @@ export function CustomerPrintPage({
   const [idSheetPreviewUrl, setIdSheetPreviewUrl] = useState<string | null>(
     null,
   );
-
-  // Camera Document Scanner state
-  const [scannerOpen, setScannerOpen] = useState(false);
-  const [scannedBatch, setScannedBatch] = useState<{
-    files: File[];
-    previewUrls: string[];
-  } | null>(null);
-  const [skipAutoEnhanceOnce, setSkipAutoEnhanceOnce] = useState(false);
 
   // Print options
   const [pages, setPages] = useState(1);
@@ -155,21 +143,6 @@ export function CustomerPrintPage({
       return;
     }
 
-    if (skipAutoEnhanceOnce && !autoEnhance) {
-      const url = URL.createObjectURL(rawFile);
-      setProcessedImg({
-        originalPreviewUrl: url,
-        processedPreviewUrl: url,
-        file: rawFile,
-        originalBytes: rawFile.size,
-        compressedBytes: rawFile.size,
-      });
-      setProcessingImg(false);
-      return () => {
-        URL.revokeObjectURL(url);
-      };
-    }
-
     let cancelled = false;
     setProcessingImg(true);
     setError('');
@@ -196,7 +169,7 @@ export function CustomerPrintPage({
     return () => {
       cancelled = true;
     };
-  }, [rawFile, autoEnhance, skipAutoEnhanceOnce]);
+  }, [rawFile, autoEnhance]);
 
   const activeRate = color ? shopConfig.colorRate : shopConfig.bwRate;
   const totalAmount = useMemo(() => {
@@ -237,57 +210,10 @@ export function CustomerPrintPage({
       setError('कृपया केवल JPG, PNG, WebP फ़ोटो या PDF फ़ाइल चुनें।');
       return;
     }
-    setScannedBatch(null);
-    setSkipAutoEnhanceOnce(false);
     setRawFile(file);
     if (normalizedMime.startsWith('image/')) {
       setPages(1);
     }
-  };
-
-  const handleScanComplete = (result: ScanCompleteResult) => {
-    setError('');
-    setMode('document');
-    setAutoEnhance(false);
-
-    if (result.outputMode === 'pdf' || result.files.length === 1) {
-      setScannedBatch(null);
-      const file = result.files[0];
-      setSkipAutoEnhanceOnce(file.type.startsWith('image/'));
-      setRawFile(file);
-      setPages(Math.max(1, result.pageCount));
-      return;
-    }
-
-    // Multiple individual scanned JPEG images
-    setRawFile(null);
-    setProcessedImg(null);
-    setSkipAutoEnhanceOnce(false);
-    setScannedBatch({
-      files: result.files,
-      previewUrls: result.previewUrls,
-    });
-    setPages(result.files.length);
-  };
-
-  const handleRemoveScannedBatchItem = (idx: number) => {
-    setScannedBatch((prev) => {
-      if (!prev) return null;
-      const nextFiles = prev.files.filter((_, i) => i !== idx);
-      const nextPreviews = prev.previewUrls.filter((_, i) => i !== idx);
-      if (nextFiles.length === 0) {
-        setPages(1);
-        return null;
-      }
-      if (nextFiles.length === 1) {
-        setSkipAutoEnhanceOnce(true);
-        setRawFile(nextFiles[0]);
-        setPages(1);
-        return null;
-      }
-      setPages(nextFiles.length);
-      return {files: nextFiles, previewUrls: nextPreviews};
-    });
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -300,64 +226,11 @@ export function CustomerPrintPage({
       return;
     }
 
-    // Handle multi-image batch from Document Scanner ("Individual images")
-    if (mode === 'document' && scannedBatch && scannedBatch.files.length > 0) {
-      setSubmitting(true);
-      setUploadProgress(5);
-      try {
-        const orderNumbers: string[] = [];
-        const totalFiles = scannedBatch.files.length;
-        const perImageTotal = Math.max(1, copies * activeRate);
-
-        for (let i = 0; i < totalFiles; i++) {
-          const imgFile = scannedBatch.files[i];
-          const basePct = (i / totalFiles) * 100;
-          const span = 100 / totalFiles;
-          const uploaded = await uploadCustomerFile(shopId, imgFile, (pct) =>
-            setUploadProgress(Math.min(99, Math.round(basePct + (pct / 100) * span))),
-          );
-          const {orderNumber} = await submitPrintOrder(shopId, {
-            name: cleanName,
-            upload: uploaded,
-            pages: 1,
-            copies,
-            color,
-            total: perImageTotal,
-            payMethod,
-          });
-          orderNumbers.push(orderNumber);
-        }
-
-        setUploadProgress(100);
-        setReceipt({
-          orderNumber: orderNumbers[0],
-          extraOrderNumbers: orderNumbers.slice(1),
-          name: cleanName,
-          fileName: `${totalFiles} स्कैन की गई फ़ोटो`,
-          pages: totalFiles,
-          copies,
-          color,
-          total: perImageTotal * totalFiles,
-          payMethod,
-        });
-      } catch (err) {
-        setError(
-          err instanceof Error && /[\u0900-\u097F]/.test(err.message)
-            ? err.message
-            : getFriendlyHindiError(err),
-        );
-      } finally {
-        setSubmitting(false);
-        setUploadProgress(0);
-      }
-      return;
-    }
-
     if (!activeFileToUpload) {
       setError(
         mode === 'id-maker'
           ? 'कृपया पहले "प्रिंट-रेडी A4 ID शीट तैयार करें" बटन दबाएँ।'
-          : 'कृपया प्रिंट करने के लिए फ़ोटो/PDF चुनें या दस्तावेज़ स्कैन करें।',
+          : 'कृपया प्रिंट करने के लिए फ़ोटो या PDF फ़ाइल चुनें।',
       );
       return;
     }
@@ -406,8 +279,6 @@ export function CustomerPrintPage({
     setReceipt(null);
     setRawFile(null);
     setProcessedImg(null);
-    setScannedBatch(null);
-    setSkipAutoEnhanceOnce(false);
     setIdSheetFile(null);
     setIdSheetPreviewUrl(null);
     setPages(1);
@@ -508,25 +379,11 @@ export function CustomerPrintPage({
 
             <div className="py-5 px-4 rounded-2xl bg-orange-50 dark:bg-[#f26b1d]/10 border border-orange-200 dark:border-[#f26b1d]/30">
               <div className="text-xs font-semibold text-stone-600 dark:text-stone-300">
-                {receipt.extraOrderNumbers && receipt.extraOrderNumbers.length > 0
-                  ? 'आपके ऑर्डर नंबर'
-                  : 'आपका ऑर्डर नंबर'}
+                आपका ऑर्डर नंबर
               </div>
               <div className="text-3xl sm:text-4xl font-bold font-mono tracking-wider text-[#f26b1d] tabular-nums mt-1">
                 {receipt.orderNumber}
               </div>
-              {receipt.extraOrderNumbers && receipt.extraOrderNumbers.length > 0 && (
-                <div className="mt-2 flex flex-wrap justify-center gap-1.5">
-                  {receipt.extraOrderNumbers.map((num) => (
-                    <span
-                      key={num}
-                      className="px-2.5 py-0.5 rounded-lg bg-white/80 dark:bg-[#191c22] border border-orange-200 dark:border-[#f26b1d]/40 font-mono text-xs font-bold text-[#f26b1d] tabular-nums"
-                    >
-                      {num}
-                    </span>
-                  ))}
-                </div>
-              )}
             </div>
 
             {/* Order Summary */}
@@ -698,107 +555,30 @@ export function CustomerPrintPage({
 
               {mode === 'document' ? (
                 <div className="space-y-4">
-                  {scannedBatch && scannedBatch.files.length > 0 ? (
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-xl bg-stone-50 dark:bg-[#111317] border border-stone-200 dark:border-stone-800">
-                        <div>
-                          <div className="text-sm font-bold text-stone-900 dark:text-stone-100">
-                            {scannedBatch.files.length} स्कैन किए गए पेज तैयार हैं
-                          </div>
-                          <div className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-                            कुल साइज़:{' '}
-                            {formatBytesHindi(
-                              scannedBatch.files.reduce((acc, f) => acc + f.size, 0),
-                            )}
-                          </div>
+                  {!rawFile ? (
+                    <label className="flex flex-col items-center justify-center gap-3 p-7 rounded-2xl border-2 border-dashed border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-[#111317] hover:border-[#f26b1d] cursor-pointer transition-colors text-center min-h-[168px]">
+                      <div className="w-14 h-14 rounded-2xl bg-[#f26b1d]/10 text-[#f26b1d] flex items-center justify-center">
+                        <Upload className="w-7 h-7" />
+                      </div>
+                      <div>
+                        <div className="text-base font-bold text-stone-900 dark:text-stone-100">
+                          फ़ोटो या PDF अपलोड करने के लिए टैप करें
                         </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setScannerOpen(true)}
-                            className="px-3 h-9 rounded-lg border border-[#f26b1d] text-[#f26b1d] hover:bg-[#f26b1d]/10 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            दोबारा स्कैन
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setScannedBatch(null);
-                              setPages(1);
-                            }}
-                            className="px-3 h-9 rounded-lg border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 whitespace-nowrap"
-                          >
-                            हटाएँ
-                          </button>
+                        <div className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                          JPG, PNG, WebP या PDF · अधिकतम साइज़ 20 MB
                         </div>
                       </div>
-
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-                        {scannedBatch.previewUrls.map((url, idx) => (
-                          <div
-                            key={`${idx}_${scannedBatch.files[idx]?.name ?? ''}`}
-                            className="relative rounded-xl border border-stone-200 dark:border-stone-800 bg-white overflow-hidden aspect-[3/4] p-1"
-                          >
-                            <img
-                              src={url}
-                              alt={`स्कैन पेज ${idx + 1}`}
-                              className="w-full h-full object-contain"
-                            />
-                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[10px] font-mono font-bold">
-                              {idx + 1}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveScannedBatchItem(idx)}
-                              aria-label="पेज हटाएँ"
-                              className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-red-600/90 text-white flex items-center justify-center hover:bg-red-700"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : !rawFile ? (
-                    <div className="space-y-3">
-                      <label className="flex flex-col items-center justify-center gap-3 p-7 rounded-2xl border-2 border-dashed border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-[#111317] hover:border-[#f26b1d] cursor-pointer transition-colors text-center min-h-[168px]">
-                        <div className="w-14 h-14 rounded-2xl bg-[#f26b1d]/10 text-[#f26b1d] flex items-center justify-center">
-                          <Upload className="w-7 h-7" />
-                        </div>
-                        <div>
-                          <div className="text-base font-bold text-stone-900 dark:text-stone-100">
-                            फ़ोटो या PDF अपलोड करने के लिए टैप करें
-                          </div>
-                          <div className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-                            JPG, PNG, WebP या PDF · अधिकतम साइज़ 20 MB
-                          </div>
-                        </div>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp,application/pdf"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) handleSelectDocument(f);
-                            e.target.value = '';
-                          }}
-                          className="hidden"
-                        />
-                      </label>
-
-                      <button
-                        type="button"
-                        onClick={() => setScannerOpen(true)}
-                        className="w-full h-13 px-4 rounded-2xl border-2 border-[#f26b1d] bg-orange-50/70 dark:bg-[#f26b1d]/10 hover:bg-orange-100/80 dark:hover:bg-[#f26b1d]/20 text-[#f26b1d] font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2.5 transition-colors"
-                      >
-                        <Camera className="w-5 h-5" />
-                        <span>दस्तावेज़ स्कैन करें (Scan Document)</span>
-                      </button>
-                      <p className="text-[11px] text-center text-stone-500 dark:text-stone-400 -mt-1">
-                        कैमरे से फ़ोटो लें — ऑटो किनारे पहचान, क्रॉप, फ़िल्टर और A4 PDF बनाएं
-                      </p>
-                    </div>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,application/pdf"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleSelectDocument(f);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
                   ) : (
                     <div className="space-y-4">
                       {/* File Header Row */}
@@ -814,7 +594,7 @@ export function CustomerPrintPage({
                               {rawFile.name}
                             </div>
                             <div className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-                              {processedImg && !skipAutoEnhanceOnce ? (
+                              {processedImg ? (
                                 <>
                                   4G कम्प्रेशन: {formatBytesHindi(processedImg.originalBytes)} →{' '}
                                   <span className="font-semibold text-emerald-600 dark:text-emerald-400">
@@ -828,27 +608,16 @@ export function CustomerPrintPage({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setScannerOpen(true)}
-                            className="px-2.5 h-9 rounded-lg border border-[#f26b1d] text-[#f26b1d] hover:bg-[#f26b1d]/10 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            स्कैन
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRawFile(null);
-                              setProcessedImg(null);
-                              setSkipAutoEnhanceOnce(false);
-                            }}
-                            className="px-3 h-9 rounded-lg border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 whitespace-nowrap"
-                          >
-                            बदलें
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRawFile(null);
+                            setProcessedImg(null);
+                          }}
+                          className="px-3 h-9 rounded-lg border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 whitespace-nowrap shrink-0"
+                        >
+                          बदलें
+                        </button>
                       </div>
 
                       {/* Image Auto Enhance Toggle + Before/After Preview */}
@@ -1227,13 +996,6 @@ export function CustomerPrintPage({
           </div>
         </form>
       </main>
-
-      <ScannerModule
-        open={scannerOpen}
-        initialLang="hi"
-        onClose={() => setScannerOpen(false)}
-        onComplete={handleScanComplete}
-      />
     </div>
   );
 }
