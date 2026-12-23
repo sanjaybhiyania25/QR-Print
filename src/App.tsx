@@ -90,21 +90,35 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      {route.page === 'print' ? (
-        <CustomerPrintPage
-          shopId={route.shopId}
-          darkMode={darkMode}
-          onToggleDark={() => setDarkMode((d) => !d)}
-          onNavigate={navigate}
-        />
-      ) : (
-        <ShopDashboard
-          user={user}
-          authReady={authReady}
-          darkMode={darkMode}
-          onToggleDark={() => setDarkMode((d) => !d)}
-        />
-      )}
+      <div className="min-h-screen flex flex-col bg-[#f8f7f5] dark:bg-[#111317] text-stone-900 dark:text-stone-100">
+        <div className="flex-1 flex flex-col [&>*]:flex-1 [&>*]:min-h-0">
+          {route.page === 'print' ? (
+            <CustomerPrintPage
+              shopId={route.shopId}
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode((d) => !d)}
+              onNavigate={navigate}
+            />
+          ) : (
+            <ShopDashboard
+              user={user}
+              authReady={authReady}
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode((d) => !d)}
+            />
+          )}
+        </div>
+
+        <footer className="w-full shrink-0 border-t border-stone-200 dark:border-stone-800 bg-white/80 dark:bg-[#191c22]/80 px-4 py-3 text-center">
+          <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+            Develop and manage by{' '}
+            <span className="font-semibold text-stone-700 dark:text-stone-200">
+              &quot;Sanjay Bairwa&quot;
+            </span>{' '}
+            Computer Instructor, Govt. Sen. Sec. School, Phuleta Nainwa
+          </p>
+        </footer>
+      </div>
     </ErrorBoundary>
   );
 }

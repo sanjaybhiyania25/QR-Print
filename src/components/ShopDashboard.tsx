@@ -484,8 +484,96 @@ export function ShopDashboard({
           </div>
         </header>
 
-        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-          <OwnerAuthCard />
+        <main className="flex-1 flex items-center w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
+          <div className="w-full grid grid-cols-1 lg:grid-cols-[1fr_minmax(360px,440px)] gap-10 lg:gap-16 items-center">
+            {/* Right Center on Desktop (Top on Mobile): Shop Dashboard Login / Sign-Up Card */}
+            <div className="w-full flex justify-center lg:justify-end order-1 lg:order-2">
+              <OwnerAuthCard />
+            </div>
+
+            {/* Left Center on Desktop: Landing Page Description & Highlights */}
+            <section className="w-full max-w-xl mx-auto lg:mx-0 space-y-6 order-2 lg:order-1">
+              <div className="space-y-3">
+                <p className="text-xs font-semibold text-[#f26b1d] tracking-wide">
+                  Smart QR Print · प्रिंट और CSC शॉप के लिए
+                </p>
+                <h2 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight leading-[1.2] text-stone-900 dark:text-stone-100 [text-wrap:balance]">
+                  हर दुकान के लिए अपना तेज़ और सुरक्षित QR प्रिंट काउंटर
+                </h2>
+                <p className="text-sm sm:text-base text-stone-600 dark:text-stone-400 leading-relaxed max-w-[62ch]">
+                  ग्राहक अपने मोबाइल कैमरे से आपकी दुकान का QR कोड स्कैन करके बिना किसी ऐप या लॉग-इन के फ़ोटो, PDF और ID कार्ड सीधे आपके लाइव प्रिंट क्यू में भेज सकते हैं। WhatsApp या केबल से फ़ाइल लेने की झंझट खत्म करें।
+                </p>
+              </div>
+
+              {/* Clean Editorial Numbered Highlights */}
+              <div className="border-t border-stone-200 dark:border-stone-800 divide-y divide-stone-200 dark:divide-stone-800">
+                <div className="py-3.5 flex items-baseline gap-4">
+                  <span className="font-mono text-xs font-semibold text-[#f26b1d] tabular-nums shrink-0">
+                    01.
+                  </span>
+                  <div className="space-y-0.5 min-w-0">
+                    <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100">
+                      हर लॉग-इन के लिए अलग QR कोड और डैशबोर्ड
+                    </h3>
+                    <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                      आपके खाते का QR कोड स्कैन होते ही ग्राहक के सभी प्रिंट ऑर्डर केवल आपके ही डैशबोर्ड में दिखाई देते हैं।
+                    </p>
+                  </div>
+                </div>
+
+                <div className="py-3.5 flex items-baseline gap-4">
+                  <span className="font-mono text-xs font-semibold text-[#f26b1d] tabular-nums shrink-0">
+                    02.
+                  </span>
+                  <div className="space-y-0.5 min-w-0">
+                    <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100">
+                      स्मार्ट ID मेकर और 4G ऑटो इमेज एन्हांस
+                    </h3>
+                    <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                      ग्राहक खुद आधार या PAN कार्ड का फ्रंट-बैक A4 शीट पर सेट कर सकते हैं और फ़ोटो की चमक व शार्पनेस बढ़ाकर भेज सकते हैं।
+                    </p>
+                  </div>
+                </div>
+
+                <div className="py-3.5 flex items-baseline gap-4">
+                  <span className="font-mono text-xs font-semibold text-[#f26b1d] tabular-nums shrink-0">
+                    03.
+                  </span>
+                  <div className="space-y-0.5 min-w-0">
+                    <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100">
+                      ऑटो रेट कैलकुलेशन और UPI भुगतान
+                    </h3>
+                    <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                      अपने हिसाब से B&amp;W व कलर रेट और UPI ID सेट करें — पेज और कॉपी के अनुसार कुल राशि अपने आप जुड़ जाती है।
+                    </p>
+                  </div>
+                </div>
+
+                <div className="py-3.5 flex items-baseline gap-4">
+                  <span className="font-mono text-xs font-semibold text-[#f26b1d] tabular-nums shrink-0">
+                    04.
+                  </span>
+                  <div className="space-y-0.5 min-w-0">
+                    <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100">
+                      गोपनीयता सुरक्षा और ऑटो फ़ाइल डिलीशन
+                    </h3>
+                    <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                      प्रिंट पूरा होते ही ग्राहक के दस्तावेज़ सर्वर से स्थायी रूप से हट जाते हैं; अप्रिंटेड फ़ाइलें 24 घंटे में स्वतः साफ़ हो जाती हैं।
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quiet Workflow Line */}
+              <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-stone-500 dark:text-stone-400">
+                <span>1. QR पोस्टर लगाएँ</span>
+                <span aria-hidden="true">·</span>
+                <span>2. ग्राहक फ़ाइल भेजे</span>
+                <span aria-hidden="true">·</span>
+                <span>3. तुरंत प्रिंट निकालें</span>
+              </div>
+            </section>
+          </div>
         </main>
       </div>
     );
