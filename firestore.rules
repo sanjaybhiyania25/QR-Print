@@ -12,6 +12,18 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 32 && key.matches('^[a-z0-9._\\-]+$');
+    }
+
+    function isValidMobileKey(key) {
+      return key is string && key.size() == 10 && key.matches('^[0-9]{10}$');
+    }
+
+    function isValidSha256(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -28,6 +40,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'sanjaybhiyania@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isShopOwner(shopId) {
       return isVerifiedUser() && request.auth.uid == shopId;
     }
@@ -38,23 +57,54 @@ service cloud.firestore {
         url.matches('^https://firebasestorage\\.googleapis\\.com/.+$');
     }
 
-    // --- Validation Blueprints ---
-    function isValidShopPublicDoc(data, shopId) {
+    function isSafeLogoUrl(url) {
+      return url == '' ||
+        url.matches('^/api/files/[a-zA-Z0-9_\\-]+\\?token=[a-zA-Z0-9_\\-]+$') ||
+        url.matches('^https://firebasestorage\\.googleapis\\.com/.+$') ||
+        url.matches('^https://.+$');
+    }
+
+    // --- Shop Validation Blueprint ---
+    function isValidShopDoc(data, shopId) {
       return data.keys().hasAll(['ownerUid', 'shopName', 'bwRate', 'colorRate', 'upiId', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerUid', 'shopName', 'bwRate', 'colorRate', 'upiId', 'updatedAt']) &&
-        data.ownerUid is string && data.ownerUid == shopId && data.ownerUid == request.auth.uid &&
+        data.keys().hasOnly([
+          'shopId', 'ownerUid', 'shopName', 'ownerName', 'mobile', 'email',
+          'category', 'address', 'city', 'state', 'pincode', 'gstNumber',
+          'logoUrl', 'username', 'registrationStatus', 'accountStatus',
+          'rejectionReason', 'registeredByAdmin', 'bwRate', 'colorRate',
+          'upiId', 'createdAt', 'approvedAt', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == shopId &&
+        (!('shopId' in data) || (data.shopId is string && data.shopId == shopId)) &&
         data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 100 &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 100)) &&
+        (!('mobile' in data) || (data.mobile is string && data.mobile.matches('^([0-9]{10})?$'))) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+        (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
+        (!('pincode' in data) || (data.pincode is string && data.pincode.matches('^([0-9]{6})?$'))) &&
+        (!('gstNumber' in data) || (data.gstNumber is string && data.gstNumber.size() <= 20)) &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500 && isSafeLogoUrl(data.logoUrl))) &&
+        (!('username' in data) || (data.username is string && data.username.matches('^([a-z0-9._\\-]{3,32})?$'))) &&
+        (!('registrationStatus' in data) || (data.registrationStatus is string && data.registrationStatus in ['pending', 'approved', 'rejected'])) &&
+        (!('accountStatus' in data) || (data.accountStatus is string && data.accountStatus in ['active', 'inactive'])) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
+        (!('registeredByAdmin' in data) || data.registeredByAdmin is bool) &&
         data.bwRate is number && data.bwRate >= 1 && data.bwRate <= 500 &&
         data.colorRate is number && data.colorRate >= 1 && data.colorRate <= 500 &&
         data.upiId is string && data.upiId.size() <= 100 &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        (!('approvedAt' in data) || data.approvedAt == null || data.approvedAt is timestamp) &&
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
     function isValidPrivateShopConfig(data, shopId) {
       return data.keys().hasAll(['pinHash', 'ownerUid', 'updatedAt']) &&
         data.keys().hasOnly(['pinHash', 'ownerUid', 'updatedAt']) &&
-        data.pinHash is string && data.pinHash.size() == 64 && data.pinHash.matches('^[a-f0-9]{64}$') &&
-        data.ownerUid is string && data.ownerUid == shopId && data.ownerUid == request.auth.uid &&
+        isValidSha256(data.pinHash) &&
+        data.ownerUid is string && data.ownerUid == shopId &&
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
@@ -111,43 +161,183 @@ service cloud.firestore {
         (!('printedAt' in data) || data.printedAt is timestamp);
     }
 
+    function isValidNotification(data, shopId) {
+      return data.keys().hasAll(['shopId', 'title', 'message', 'type', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['shopId', 'title', 'message', 'type', 'read', 'createdAt']) &&
+        data.shopId is string && data.shopId == shopId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+        data.type is string && data.type in ['info', 'success', 'warning', 'error'] &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserRecord(data, userId) {
+      return data.keys().hasAll(['userId', 'shopId', 'name', 'email', 'role', 'authUid', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'shopId', 'name', 'email', 'role', 'authUid', 'createdAt']) &&
+        data.userId is string && data.userId == userId &&
+        data.authUid is string && data.authUid == userId &&
+        data.shopId is string && data.shopId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role is string && data.role in ['admin', 'shop_owner'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'grantedBy', 'createdAt']) &&
+        data.uid is string && data.uid == uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUniqueLookup(data) {
+      return data.keys().hasAll(['authUid', 'shopId', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['authUid', 'shopId', 'email', 'createdAt']) &&
+        data.authUid is string && isValidId(data.authUid) &&
+        data.shopId is string && isValidId(data.shopId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidUniqueEmailHash(data) {
+      return data.keys().hasAll(['authUid', 'shopId', 'createdAt']) &&
+        data.keys().hasOnly(['authUid', 'shopId', 'createdAt']) &&
+        data.authUid is string && isValidId(data.authUid) &&
+        data.shopId is string && isValidId(data.shopId) &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll([
+          'platformName', 'defaultBwRate', 'defaultColorRate',
+          'allowPublicRegistration', 'supportMobile', 'supportEmail',
+          'maintenanceNotice', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'platformName', 'defaultBwRate', 'defaultColorRate',
+          'allowPublicRegistration', 'supportMobile', 'supportEmail',
+          'maintenanceNotice', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 100 &&
+        data.defaultBwRate is number && data.defaultBwRate >= 1 && data.defaultBwRate <= 500 &&
+        data.defaultColorRate is number && data.defaultColorRate >= 1 && data.defaultColorRate <= 500 &&
+        data.allowPublicRegistration is bool &&
+        data.supportMobile is string && data.supportMobile.size() <= 15 &&
+        data.supportEmail is string && data.supportEmail.size() <= 160 &&
+        data.maintenanceNotice is string && data.maintenanceNotice.size() <= 300 &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isShopAcceptingOrders(shopId) {
+      let shopData = get(/databases/$(database)/documents/shops/$(shopId)).data;
+      return !('registrationStatus' in shopData) ||
+        (shopData.registrationStatus == 'approved' && shopData.accountStatus == 'active');
+    }
+
     // --- Multi-Tenant Shop Documents (/shops/{shopId}) ---
     match /shops/{shopId} {
-      // Customers scanning this shop's QR code can read its public name, rates, and UPI ID
+      // Customers scanning this shop's QR code read its public info & active state
       allow get: if isValidId(shopId);
-      allow list: if false;
+      // Only Admin can list all registered shops
+      allow list: if isAdmin();
 
-      // Only the verified owner matching shopId == request.auth.uid can manage their shop
-      allow create: if isShopOwner(shopId) && isValidId(shopId) && isValidShopPublicDoc(incoming(), shopId);
-      allow update: if isShopOwner(shopId) && isValidId(shopId) &&
-        isValidShopPublicDoc(incoming(), shopId) &&
+      // Create: Admin can create any shop; signed-in owner can self-register (forced pending & inactive)
+      // OR verified legacy owner creating initial minimal shop doc without self-approving a registration.
+      allow create: if isValidId(shopId) &&
+        isValidShopDoc(incoming(), shopId) && (
+          (isAdmin() && incoming().createdAt == request.time) ||
+          (
+            isSignedIn() &&
+            request.auth.uid == shopId &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().registrationStatus == 'pending' &&
+            incoming().accountStatus == 'inactive' &&
+            (!('approvedAt' in incoming()) || incoming().approvedAt == null) &&
+            incoming().createdAt == request.time
+          )
+        );
+
+      // Update: Admin can approve/reject/activate/deactivate and edit any field (except ownerUid/createdAt);
+      // verified shop owner can edit ONLY their own safe profile/rate fields (never status/role/login keys).
+      allow update: if isValidId(shopId) &&
+        isValidShopDoc(incoming(), shopId) &&
         incoming().ownerUid == existing().ownerUid &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'bwRate', 'colorRate', 'upiId', 'updatedAt']);
-      allow delete: if false;
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'shopName', 'ownerName', 'mobile', 'email', 'category',
+              'address', 'city', 'state', 'pincode', 'gstNumber',
+              'logoUrl', 'username', 'registrationStatus', 'accountStatus',
+              'rejectionReason', 'bwRate', 'colorRate', 'upiId',
+              'approvedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            isShopOwner(shopId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'shopName', 'ownerName', 'category', 'address', 'city',
+              'state', 'pincode', 'gstNumber', 'logoUrl',
+              'bwRate', 'colorRate', 'upiId', 'updatedAt'
+            ])
+          )
+        );
 
-      // Per-shop private PIN hash (strictly owner-only)
+      allow delete: if isAdmin() && isValidId(shopId);
+
+      // Per-shop private PIN hash
       match /private/security {
-        allow get: if isShopOwner(shopId) && isValidId(shopId);
+        allow get: if isValidId(shopId) && (isShopOwner(shopId) || isAdmin());
         allow list: if false;
-        allow create: if isShopOwner(shopId) && isValidId(shopId) && isValidPrivateShopConfig(incoming(), shopId);
-        allow update: if isShopOwner(shopId) && isValidId(shopId) &&
+        allow create: if isValidId(shopId) &&
+          isValidPrivateShopConfig(incoming(), shopId) &&
+          (isAdmin() || (isShopOwner(shopId) && incoming().ownerUid == request.auth.uid));
+        allow update: if isValidId(shopId) &&
           isValidPrivateShopConfig(incoming(), shopId) &&
           incoming().ownerUid == existing().ownerUid &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'updatedAt']);
-        allow delete: if false;
+          incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'updatedAt']) &&
+          (isAdmin() || isShopOwner(shopId));
+        allow delete: if isAdmin() && isValidId(shopId);
+      }
+
+      // Per-shop notifications
+      match /notifications/{notifId} {
+        allow get: if isValidId(shopId) && isValidId(notifId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isShopOwner(shopId) || isAdmin();
+        allow create: if isAdmin() &&
+          isValidId(shopId) &&
+          isValidId(notifId) &&
+          isValidNotification(incoming(), shopId) &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(shopId) &&
+          isValidId(notifId) &&
+          isValidNotification(incoming(), shopId) &&
+          incoming().shopId == existing().shopId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().title == existing().title &&
+          incoming().message == existing().message &&
+          incoming().type == existing().type &&
+          (isShopOwner(shopId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isAdmin() && isValidId(shopId) && isValidId(notifId);
       }
 
       // Per-shop isolated print order queue
       match /orders/{orderId} {
-        // Customers can submit orders without login ONLY to an existing shop
+        // Customers can submit orders ONLY to an existing, approved & active (or legacy) shop
         allow create: if isValidId(shopId) &&
           isValidId(orderId) &&
           isValidOrderCreate(incoming(), shopId) &&
-          exists(/databases/$(database)/documents/shops/$(shopId));
+          exists(/databases/$(database)/documents/shops/$(shopId)) &&
+          isShopAcceptingOrders(shopId);
 
-        // Only this shop's verified owner can read, list, update, or delete its orders
-        allow get: if isShopOwner(shopId) && isValidId(shopId) && isValidId(orderId);
-        allow list: if isShopOwner(shopId) && isValidId(shopId);
+        allow get: if isValidId(shopId) && isValidId(orderId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isShopOwner(shopId) || isAdmin();
 
         allow update: if isShopOwner(shopId) &&
           isValidId(shopId) &&
@@ -164,7 +354,6 @@ service cloud.firestore {
           incoming().color == existing().color &&
           incoming().total == existing().total &&
           incoming().payMethod == existing().payMethod && (
-            // Action 1: Mark order as printed and remove file reference for privacy
             (
               existing().status == 'new' &&
               incoming().status == 'printed' &&
@@ -174,7 +363,6 @@ service cloud.firestore {
               incoming().printedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fileDeleted', 'fileUrl', 'fileId', 'printedAt'])
             ) ||
-            // Action 2: 24-hour privacy cleanup of unprinted order file
             (
               existing().fileDeleted == false &&
               incoming().fileDeleted == true &&
@@ -185,8 +373,101 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isShopOwner(shopId) && isValidId(shopId) && isValidId(orderId);
+        allow delete: if isValidId(shopId) && isValidId(orderId) && (isShopOwner(shopId) || isAdmin());
       }
+    }
+
+    // --- Users Collection (RBAC Profiles) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin();
+
+      // Prevent self-assigned admin role on create!
+      allow create: if isValidId(userId) &&
+        isValidUserRecord(incoming(), userId) &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            request.auth.uid == userId &&
+            incoming().role == 'shop_owner'
+          )
+        );
+
+      allow update: if isValidId(userId) &&
+        isValidUserRecord(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().authUid == existing().authUid &&
+        incoming().createdAt == existing().createdAt && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'role', 'shopId'])
+          ) ||
+          (
+            isVerifiedUser() &&
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // --- Trusted Admin Membership Collection ---
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isSignedIn() && request.auth.uid == uid));
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(uid) &&
+        isValidAdminRecord(incoming(), uid) &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    // --- Unique Username Lookup & Duplicate Prevention ---
+    match /usernames/{usernameKey} {
+      // Single-doc get enables login resolution & duplicate checking without exposing list
+      allow get: if isValidUsernameKey(usernameKey);
+      allow list: if isAdmin();
+      allow create: if isValidUsernameKey(usernameKey) &&
+        isValidUniqueLookup(incoming()) &&
+        (isAdmin() || (isSignedIn() && incoming().authUid == request.auth.uid && incoming().shopId == request.auth.uid));
+      allow update: if isAdmin() && isValidUsernameKey(usernameKey) && isValidUniqueLookup(incoming());
+      allow delete: if isAdmin() && isValidUsernameKey(usernameKey);
+    }
+
+    // --- Unique Mobile Lookup & Duplicate Prevention ---
+    match /mobiles/{mobileKey} {
+      allow get: if isValidMobileKey(mobileKey);
+      allow list: if isAdmin();
+      allow create: if isValidMobileKey(mobileKey) &&
+        isValidUniqueLookup(incoming()) &&
+        (isAdmin() || (isSignedIn() && incoming().authUid == request.auth.uid && incoming().shopId == request.auth.uid));
+      allow update: if isAdmin() && isValidMobileKey(mobileKey) && isValidUniqueLookup(incoming());
+      allow delete: if isAdmin() && isValidMobileKey(mobileKey);
+    }
+
+    // --- Unique Email Hash Registry (Zero raw email in path or doc) ---
+    match /email_index/{emailHash} {
+      allow get: if isValidSha256(emailHash);
+      allow list: if isAdmin();
+      allow create: if isValidSha256(emailHash) &&
+        isValidUniqueEmailHash(incoming()) &&
+        (isAdmin() || (isSignedIn() && incoming().authUid == request.auth.uid && incoming().shopId == request.auth.uid));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidSha256(emailHash);
+    }
+
+    // --- Global Platform Settings ---
+    match /platform_settings/config {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin() && isValidPlatformSettings(incoming());
+      allow update: if isAdmin() && isValidPlatformSettings(incoming());
+      allow delete: if false;
     }
   }
 }

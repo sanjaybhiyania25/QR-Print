@@ -54,6 +54,9 @@ export function generateOrderNumber(): string {
 export interface ShopPublicLookupResult {
   exists: boolean;
   config: ShopPublicConfig;
+  registrationStatus: 'pending' | 'approved' | 'rejected';
+  accountStatus: 'active' | 'inactive';
+  logoUrl: string;
 }
 
 export async function getPublicShopConfig(
@@ -61,17 +64,39 @@ export async function getPublicShopConfig(
 ): Promise<ShopPublicLookupResult> {
   const cleanShopId = shopId.trim();
   if (!isValidShopId(cleanShopId)) {
-    return {exists: false, config: {...DEFAULT_SHOP_CONFIG}};
+    return {
+      exists: false,
+      config: {...DEFAULT_SHOP_CONFIG},
+      registrationStatus: 'approved',
+      accountStatus: 'inactive',
+      logoUrl: '',
+    };
   }
   const path = `shops/${cleanShopId}`;
   try {
     const snap = await getDoc(doc(db, 'shops', cleanShopId));
     if (!snap.exists()) {
-      return {exists: false, config: {...DEFAULT_SHOP_CONFIG}};
+      return {
+        exists: false,
+        config: {...DEFAULT_SHOP_CONFIG},
+        registrationStatus: 'approved',
+        accountStatus: 'inactive',
+        logoUrl: '',
+      };
     }
     const data = snap.data();
+    const registrationStatus =
+      data.registrationStatus === 'pending'
+        ? 'pending'
+        : data.registrationStatus === 'rejected'
+          ? 'rejected'
+          : 'approved';
+    const accountStatus = data.accountStatus === 'inactive' ? 'inactive' : 'active';
     return {
       exists: true,
+      registrationStatus,
+      accountStatus,
+      logoUrl: typeof data.logoUrl === 'string' ? data.logoUrl : '',
       config: {
         shopName:
           typeof data.shopName === 'string' && data.shopName.trim()
@@ -142,12 +167,23 @@ export async function ensureInitialShopDocs(
         ...DEFAULT_SHOP_CONFIG,
         shopName: initialShopName,
       };
+      const isBootstrapAdmin =
+        (auth.currentUser?.email || '').trim().toLowerCase() ===
+        'sanjaybhiyania@gmail.com';
       await setDoc(shopRef, {
+        shopId,
         ownerUid: shopId,
         shopName: config.shopName,
+        ownerName: cleanOwnerName.slice(0, 100),
+        email: (auth.currentUser?.email || '').trim().toLowerCase(),
+        registrationStatus: isBootstrapAdmin ? 'approved' : 'pending',
+        accountStatus: isBootstrapAdmin ? 'active' : 'inactive',
+        rejectionReason: '',
         bwRate: config.bwRate,
         colorRate: config.colorRate,
         upiId: config.upiId,
+        createdAt: serverTimestamp(),
+        approvedAt: isBootstrapAdmin ? serverTimestamp() : null,
         updatedAt: serverTimestamp(),
       });
     }

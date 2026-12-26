@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Bell,
   Check,
   CheckCircle2,
   Clock,
@@ -20,8 +21,10 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  UserCircle,
   Volume2,
   VolumeX,
+  XCircle,
 } from 'lucide-react';
 import type {User} from 'firebase/auth';
 import {
@@ -49,24 +52,34 @@ import {
 } from '../lib/ordersService';
 import {downloadA4Poster} from '../lib/posterGenerator';
 import {
+  fetchShopNotifications,
+  fetchShopRecord,
+  markNotificationRead,
+} from '../lib/adminService';
+import {
   DEFAULT_OWNER_PIN,
   DEFAULT_SHOP_CONFIG,
   type PrintOrder,
+  type ShopNotification,
   type ShopPublicConfig,
+  type ShopRecord,
 } from '../types';
 import {OwnerAuthCard} from './OwnerAuthCard';
 import {PrintPreviewModal} from './PrintPreviewModal';
 import {QrCodeCanvas} from './QrCodeCanvas';
+import {ShopProfilePanel} from './ShopProfilePanel';
 import {ShopSettingsPanel} from './ShopSettingsPanel';
 
 interface ShopDashboardProps {
   user: User | null;
   authReady: boolean;
   darkMode: boolean;
+  isAdminUser?: boolean;
   onToggleDark: () => void;
+  onNavigate?: (path: string) => void;
 }
 
-type DashboardTab = 'queue' | 'poster' | 'settings';
+type DashboardTab = 'queue' | 'poster' | 'settings' | 'profile' | 'notifications';
 type QueueFilter = 'all' | 'new' | 'printed';
 
 function getPinSessionKey(uid: string): string {
@@ -77,7 +90,9 @@ export function ShopDashboard({
   user,
   authReady,
   darkMode,
+  isAdminUser = false,
   onToggleDark,
+  onNavigate,
 }: ShopDashboardProps) {
   const uid = user?.uid ?? '';
 
@@ -106,6 +121,10 @@ export function ShopDashboard({
   // Per-shop isolated data state
   const [shopConfig, setShopConfig] =
     useState<ShopPublicConfig>(DEFAULT_SHOP_CONFIG);
+  const [shopRecord, setShopRecord] = useState<ShopRecord | null>(null);
+  const [shopRecordLoading, setShopRecordLoading] = useState(false);
+  const [notifications, setNotifications] = useState<ShopNotification[]>([]);
+  const [notifLoading, setNotifLoading] = useState(false);
   const [orders, setOrders] = useState<PrintOrder[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -113,6 +132,11 @@ export function ShopDashboard({
   const [previewOrder, setPreviewOrder] = useState<PrintOrder | null>(null);
   const [posterBusy, setPosterBusy] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications],
+  );
 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const initialSnapshotDoneRef = useRef(false);
@@ -143,6 +167,8 @@ export function ShopDashboard({
     if (!uid) {
       setPinUnlocked(false);
       setShopConfig(DEFAULT_SHOP_CONFIG);
+      setShopRecord(null);
+      setNotifications([]);
       return;
     }
 
@@ -153,36 +179,89 @@ export function ShopDashboard({
     }
   }, [user, uid]);
 
-  // Initialize & load this account's own shop settings and private PIN once email is verified
+  // Initialize & load this account's own shop settings, full record, notifications, and private PIN
   useEffect(() => {
     if (!authReady || !user || !uid || !emailVerifiedFlag) {
       setExpectedPinHash('');
+      setShopRecord(null);
+      setNotifications([]);
       return;
     }
 
     let cancelled = false;
     setPinLoading(true);
+    setShopRecordLoading(true);
     setPinError('');
 
     ensureInitialShopDocs(uid, user.displayName)
-      .then((data) => {
+      .then(async (data) => {
         if (cancelled) return;
         setShopConfig(data.config);
         setExpectedPinHash(data.pinHash);
         setIsDefaultPinActive(data.isDefaultPin);
+
+        const [rec, notifs] = await Promise.all([
+          fetchShopRecord(uid).catch(() => null),
+          fetchShopNotifications(uid).catch(() => []),
+        ]);
+        if (!cancelled) {
+          setShopRecord(rec);
+          setNotifications(notifs);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
         setPinError(getFriendlyHindiError(err));
       })
       .finally(() => {
-        if (!cancelled) setPinLoading(false);
+        if (!cancelled) {
+          setPinLoading(false);
+          setShopRecordLoading(false);
+        }
       });
 
     return () => {
       cancelled = true;
     };
   }, [authReady, user, uid, emailVerifiedFlag]);
+
+  const handleRefreshShopStatus = async () => {
+    if (!uid) return;
+    setShopRecordLoading(true);
+    try {
+      const [rec, notifs] = await Promise.all([
+        fetchShopRecord(uid).catch(() => null),
+        fetchShopNotifications(uid).catch(() => []),
+      ]);
+      setShopRecord(rec);
+      setNotifications(notifs);
+    } finally {
+      setShopRecordLoading(false);
+    }
+  };
+
+  const handleRefreshNotifications = async () => {
+    if (!uid) return;
+    setNotifLoading(true);
+    try {
+      const list = await fetchShopNotifications(uid);
+      setNotifications(list);
+    } finally {
+      setNotifLoading(false);
+    }
+  };
+
+  const handleMarkNotifRead = async (notifId: string) => {
+    if (!uid) return;
+    try {
+      await markNotificationRead(uid, notifId);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notifId ? {...n, read: true} : n)),
+      );
+    } catch {
+      // Ignore transient errors
+    }
+  };
 
   // Attach live Firestore print queue listener scoped strictly to this shop (/shops/{uid}/orders)
   useEffect(() => {
@@ -487,8 +566,35 @@ export function ShopDashboard({
         <main className="flex-1 flex items-center w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
           <div className="w-full grid grid-cols-1 lg:grid-cols-[1fr_minmax(360px,440px)] gap-10 lg:gap-16 items-center">
             {/* Right Center on Desktop (Top on Mobile): Shop Dashboard Login / Sign-Up Card */}
-            <div className="w-full flex justify-center lg:justify-end order-1 lg:order-2">
+            <div className="w-full flex flex-col items-center lg:items-end gap-3 order-1 lg:order-2">
               <OwnerAuthCard />
+              {onNavigate && (
+                <div className="w-full max-w-[440px] flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs font-semibold text-stone-600 dark:text-stone-400">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/login')}
+                    className="hover:text-[#f26b1d] transition-colors"
+                  >
+                    शॉप ओनर लॉग-इन
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/register')}
+                    className="hover:text-[#f26b1d] transition-colors"
+                  >
+                    नई दुकान रजिस्टर करें
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/admin')}
+                    className="hover:text-[#f26b1d] transition-colors"
+                  >
+                    एडमिन पैनल
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Left Center on Desktop: Landing Page Description & Highlights */}
@@ -650,6 +756,96 @@ export function ShopDashboard({
     );
   }
 
+  // --- Gate 2c: Shop Registration Approval / Active Status Gate (non-legacy shops) ---
+  if (
+    shopRecord &&
+    !shopRecord.isLegacy &&
+    (shopRecord.registrationStatus !== 'approved' ||
+      shopRecord.accountStatus !== 'active') &&
+    !isAdminUser
+  ) {
+    const isRejected = shopRecord.registrationStatus === 'rejected';
+    const isPending = shopRecord.registrationStatus === 'pending';
+    return (
+      <div className="min-h-screen flex flex-col bg-[#f8f7f5] dark:bg-[#111317]">
+        <header className="w-full border-b border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <span className="text-lg font-bold tracking-tight text-stone-900 dark:text-stone-100">
+              Smart QR Print
+            </span>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="px-4 h-10 rounded-xl border border-stone-300 dark:border-stone-700 text-sm font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
+            >
+              साइन-आउट
+            </button>
+          </div>
+        </header>
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22] p-8 space-y-5 text-center">
+            <div
+              className={`w-14 h-14 rounded-2xl flex items-center justify-center mx-auto ${
+                isRejected
+                  ? 'bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400'
+                  : isPending
+                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                    : 'bg-stone-200 dark:bg-stone-800 text-stone-600 dark:text-stone-300'
+              }`}
+            >
+              {isRejected ? (
+                <XCircle className="w-7 h-7" />
+              ) : (
+                <Clock className="w-7 h-7" />
+              )}
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-xl font-bold text-stone-900 dark:text-stone-100">
+                {isRejected
+                  ? 'दुकान आवेदन अस्वीकृत किया गया'
+                  : isPending
+                    ? 'एडमिन सत्यापन लंबित है'
+                    : 'आपका दुकान खाता निष्क्रिय है'}
+              </h1>
+              <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                {isRejected
+                  ? 'आपकी दुकान का पंजीकरण आवेदन स्वीकार नहीं किया गया है।'
+                  : isPending
+                    ? `"${shopRecord.shopName}" का पंजीकरण प्राप्त हो गया है। एडमिन द्वारा स्वीकृत होने के बाद आप डैशबोर्ड का उपयोग कर सकेंगे।`
+                    : 'आपका दुकान खाता अस्थायी रूप से निष्क्रिय किया गया है। कृपया एडमिन से संपर्क करें।'}
+              </p>
+              {isRejected && shopRecord.rejectionReason && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 text-left">
+                  <strong>कारण:</strong> {shopRecord.rejectionReason}
+                </div>
+              )}
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                disabled={shopRecordLoading}
+                onClick={handleRefreshShopStatus}
+                className="flex-1 h-11 rounded-xl bg-[#f26b1d] hover:bg-[#dc5b10] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${shopRecordLoading ? 'animate-spin' : ''}`}
+                />
+                स्थिति पुनः जाँचें
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="flex-1 h-11 rounded-xl border border-stone-300 dark:border-stone-700 text-sm font-semibold text-stone-700 dark:text-stone-200"
+              >
+                साइन-आउट
+              </button>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   // --- Gate 3: Owner PIN Lock Screen ---
   if (!pinUnlocked) {
     return (
@@ -794,10 +990,54 @@ export function ShopDashboard({
             >
               <span>सेटिंग्स</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('profile')}
+              className={`h-16 inline-flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'profile'
+                  ? 'border-[#f26b1d] text-[#f26b1d]'
+                  : 'border-transparent text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+              }`}
+            >
+              <UserCircle className="w-4 h-4 hidden sm:inline" />
+              <span>प्रोफ़ाइल</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('notifications');
+                handleRefreshNotifications();
+              }}
+              className={`h-16 inline-flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'notifications'
+                  ? 'border-[#f26b1d] text-[#f26b1d]'
+                  : 'border-transparent text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+              }`}
+            >
+              <Bell className="w-4 h-4 hidden sm:inline" />
+              <span>सूचनाएँ</span>
+              {unreadNotifCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1 rounded-md bg-sky-600 text-white font-mono text-[11px] tabular-nums">
+                  {unreadNotifCount}
+                </span>
+              )}
+            </button>
           </nav>
 
           {/* Zone 3: Primary action + utility controls */}
           <div className="flex items-center gap-2 shrink-0">
+            {isAdminUser && onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('/admin')}
+                className="hidden md:inline-flex items-center justify-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#f26b1d]/10 border border-[#f26b1d]/30 text-xs font-semibold text-[#f26b1d] hover:bg-[#f26b1d]/20 transition-colors whitespace-nowrap"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                एडमिन पैनल
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleDark}
@@ -844,7 +1084,11 @@ export function ShopDashboard({
                 ? 'लाइव प्रिंट क्यू'
                 : activeTab === 'poster'
                   ? 'दुकान QR कोड एवं A4 पोस्टर'
-                  : 'दुकान सेटिंग्स'}
+                  : activeTab === 'profile'
+                    ? 'दुकान प्रोफ़ाइल एवं खाता'
+                    : activeTab === 'notifications'
+                      ? 'सूचनाएँ (Notifications)'
+                      : 'दुकान सेटिंग्स'}
             </h1>
           </div>
 
@@ -1329,6 +1573,88 @@ export function ShopDashboard({
               }
             }}
           />
+        )}
+
+        {/* TAB 4: SHOP PROFILE & PASSWORD */}
+        {activeTab === 'profile' && shopRecord && (
+          <ShopProfilePanel
+            shop={shopRecord}
+            onProfileUpdated={(nextConfig, nextShop) => {
+              setShopConfig(nextConfig);
+              setShopRecord(nextShop);
+            }}
+            onSignOut={handleSignOut}
+          />
+        )}
+
+        {/* TAB 5: SHOP NOTIFICATIONS */}
+        {activeTab === 'notifications' && (
+          <div className="max-w-3xl rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191c22] p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-base font-bold">प्राप्त सूचनाएँ</h2>
+              <button
+                type="button"
+                disabled={notifLoading}
+                onClick={handleRefreshNotifications}
+                className="h-9 px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${notifLoading ? 'animate-spin' : ''}`}
+                />
+                रिफ्रेश
+              </button>
+            </div>
+            {notifications.length === 0 ? (
+              <p className="text-sm text-stone-500 dark:text-stone-400 py-8 text-center">
+                अभी कोई नई सूचना नहीं है।
+              </p>
+            ) : (
+              <div className="divide-y divide-stone-200 dark:divide-stone-800">
+                {notifications.map((n) => (
+                  <div
+                    key={n.id}
+                    className={`py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
+                      n.read ? 'opacity-75' : ''
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            n.type === 'success'
+                              ? 'bg-emerald-500'
+                              : n.type === 'error'
+                                ? 'bg-red-500'
+                                : n.type === 'warning'
+                                  ? 'bg-amber-500'
+                                  : 'bg-sky-500'
+                          }`}
+                        />
+                        <h3 className="text-sm font-bold">{n.title}</h3>
+                        {!n.read && (
+                          <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#f26b1d]/10 text-[#f26b1d]">
+                            नया
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                        {n.message}
+                      </p>
+                    </div>
+                    {!n.read && (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkNotifRead(n.id)}
+                        className="h-8 px-3 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-semibold shrink-0 hover:bg-stone-100 dark:hover:bg-stone-800"
+                      >
+                        पढ़ लिया
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </main>
 

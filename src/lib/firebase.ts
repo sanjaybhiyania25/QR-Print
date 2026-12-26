@@ -1,25 +1,41 @@
-import {initializeApp} from 'firebase/app';
+import {getApps, initializeApp} from 'firebase/app';
 import {
+  EmailAuthProvider,
   GoogleAuthProvider,
+  browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   getAuth,
+  reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
 import {doc, getDocFromServer, getFirestore} from 'firebase/firestore';
 import {getStorage} from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({prompt: 'select_account'});
+
+/**
+ * Secondary Firebase Auth instance used ONLY when Admin creates a new shop
+ * owner account, so the Admin stays signed in on the primary auth session.
+ */
+export function getSecondaryAuth() {
+  const existing = getApps().find((a) => a.name === 'adminRegistrar');
+  const secondaryApp = existing || initializeApp(firebaseConfig, 'adminRegistrar');
+  return getAuth(secondaryApp);
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -96,8 +112,37 @@ export async function signInShopOwner() {
 export async function signInShopOwnerWithEmail(
   email: string,
   password: string,
+  rememberSession = true,
 ) {
+  await setPersistence(
+    auth,
+    rememberSession ? browserLocalPersistence : browserSessionPersistence,
+  ).catch(() => {});
   return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+export async function changeCurrentUserPassword(
+  currentPassword: string,
+  newPassword: string,
+) {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('कृपया पहले लॉग-इन करें।');
+  }
+  const hasPasswordProvider = user.providerData.some(
+    (p) => p.providerId === 'password',
+  );
+  if (!hasPasswordProvider) {
+    throw new Error(
+      'आप Google खाते से लॉग-इन हैं। पासवर्ड बदलने की आवश्यकता नहीं है।',
+    );
+  }
+  if (newPassword.length < 6) {
+    throw new Error('नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।');
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
 }
 
 export async function signUpShopOwnerWithEmail(
@@ -199,6 +244,12 @@ export function getFriendlyHindiError(error: unknown): string {
   }
   if (lower.includes('popup-blocked')) {
     return 'ब्राउज़र ने लॉग-इन पॉपअप रोक दिया है। कृपया पॉपअप की अनुमति दें।';
+  }
+  if (lower.includes('requires-recent-login')) {
+    return 'सुरक्षा कारणों से कृपया लॉग-आउट करके दोबारा लॉग-इन करें और फिर प्रयास करें।';
+  }
+  if (/[\u0900-\u097F]/.test(msg)) {
+    return msg;
   }
   return 'कुछ तकनीकी समस्या आई है। कृपया थोड़ी देर बाद दोबारा प्रयास करें।';
 }

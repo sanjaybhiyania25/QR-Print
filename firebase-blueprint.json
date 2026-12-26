@@ -2,12 +2,18 @@
   "entities": {
     "ShopPublicDoc": {
       "title": "ShopPublicDoc",
-      "description": "Publicly readable per-shop settings (shop name, page rates, UPI ID) keyed by owner UID.",
+      "description": "Shop profile, registration details, status, print rates, and UPI settings keyed by owner UID / shopId.",
       "type": "object",
       "properties": {
+        "shopId": {
+          "type": "string",
+          "description": "Shop identifier (matches document ID and ownerUid)",
+          "minLength": 1,
+          "maxLength": 128
+        },
         "ownerUid": {
           "type": "string",
-          "description": "Firebase UID of the shop owner (matches document ID)",
+          "description": "Firebase UID of the shop owner",
           "minLength": 1,
           "maxLength": 128
         },
@@ -16,6 +22,95 @@
           "description": "Print shop or CSC name",
           "minLength": 1,
           "maxLength": 100
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Full name of the shop owner",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "mobile": {
+          "type": "string",
+          "description": "10-digit shop owner mobile number",
+          "minLength": 0,
+          "maxLength": 10,
+          "pattern": "^([0-9]{10})?$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Registered email address",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "description": "Shop category such as Print Shop, CSC Center, Cyber Cafe",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "address": {
+          "type": "string",
+          "description": "Complete shop address",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "city": {
+          "type": "string",
+          "description": "City name",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "state": {
+          "type": "string",
+          "description": "State name",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "pincode": {
+          "type": "string",
+          "description": "6-digit PIN code",
+          "minLength": 0,
+          "maxLength": 6,
+          "pattern": "^([0-9]{6})?$"
+        },
+        "gstNumber": {
+          "type": "string",
+          "description": "Optional GST registration number",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "logoUrl": {
+          "type": "string",
+          "description": "Safe URL for shop logo or profile image",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "username": {
+          "type": "string",
+          "description": "Unique lowercase username for login",
+          "minLength": 0,
+          "maxLength": 32,
+          "pattern": "^([a-z0-9._-]{3,32})?$"
+        },
+        "registrationStatus": {
+          "type": "string",
+          "description": "Admin approval state",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "description": "Operational account state",
+          "enum": ["active", "inactive"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Optional reason when admin rejects registration",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "registeredByAdmin": {
+          "type": "boolean",
+          "description": "True if registered from Admin Panel"
         },
         "bwRate": {
           "type": "number",
@@ -30,6 +125,16 @@
           "description": "Shop UPI ID for customer payments",
           "minLength": 0,
           "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of shop registration"
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin approved the shop"
         },
         "updatedAt": {
           "type": "string",
@@ -70,137 +175,172 @@
           "description": "Server timestamp of last PIN update"
         }
       },
-      "required": [
-        "pinHash",
-        "ownerUid",
-        "updatedAt"
-      ]
+      "required": ["pinHash", "ownerUid", "updatedAt"]
     },
     "PrintOrder": {
       "title": "PrintOrder",
       "description": "A customer print job submitted via a specific shop's QR Print page.",
       "type": "object",
       "properties": {
-        "shopId": {
-          "type": "string",
-          "description": "Owner UID of the target print shop",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "name": {
-          "type": "string",
-          "description": "Customer display name",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "orderNumber": {
-          "type": "string",
-          "description": "Unique readable order code e.g. SQP-4821",
-          "minLength": 4,
-          "maxLength": 20,
-          "pattern": "^SQP-[0-9]{4,8}$"
-        },
-        "fileName": {
-          "type": "string",
-          "description": "Original uploaded file name",
-          "minLength": 1,
-          "maxLength": 180
-        },
-        "fileUrl": {
-          "type": "string",
-          "description": "URL to open or print the uploaded file; cleared to empty string after printing or 24h expiry",
-          "minLength": 0,
-          "maxLength": 500
-        },
-        "fileId": {
-          "type": "string",
-          "description": "Storage identifier for file deletion; cleared after deletion",
-          "minLength": 0,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]*$"
-        },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^SQP-[0-9]{4,8}$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "fileUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "fileId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
         "fileMimeType": {
           "type": "string",
-          "description": "MIME type of uploaded print document",
-          "enum": [
-            "image/jpeg",
-            "image/png",
-            "image/webp",
-            "application/pdf"
-          ]
+          "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"]
         },
-        "pages": {
-          "type": "integer",
-          "description": "Number of pages to print (1 to 500)"
-        },
-        "copies": {
-          "type": "integer",
-          "description": "Number of copies (1 to 200)"
-        },
-        "color": {
-          "type": "boolean",
-          "description": "True for color print, false for black and white"
-        },
-        "total": {
-          "type": "number",
-          "description": "Calculated total price in INR"
-        },
-        "payMethod": {
-          "type": "string",
-          "description": "Selected payment method",
-          "enum": ["UPI", "CASH"]
-        },
-        "status": {
-          "type": "string",
-          "description": "Order workflow state",
-          "enum": ["new", "printed"]
-        },
-        "fileDeleted": {
-          "type": "boolean",
-          "description": "Whether the customer file has been permanently deleted for privacy"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when order was submitted"
-        },
-        "printedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when shop owner marked the order printed"
-        }
+        "pages": { "type": "integer" },
+        "copies": { "type": "integer" },
+        "color": { "type": "boolean" },
+        "total": { "type": "number" },
+        "payMethod": { "type": "string", "enum": ["UPI", "CASH"] },
+        "status": { "type": "string", "enum": ["new", "printed"] },
+        "fileDeleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "printedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "shopId",
-        "name",
-        "orderNumber",
-        "fileName",
-        "fileUrl",
-        "fileId",
-        "fileMimeType",
-        "pages",
-        "copies",
-        "color",
-        "total",
-        "payMethod",
-        "status",
-        "fileDeleted",
-        "createdAt"
+        "shopId", "name", "orderNumber", "fileName", "fileUrl", "fileId",
+        "fileMimeType", "pages", "copies", "color", "total",
+        "payMethod", "status", "fileDeleted", "createdAt"
+      ]
+    },
+    "ShopNotification": {
+      "title": "ShopNotification",
+      "description": "Account and workflow notifications for a shop owner.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "type": { "type": "string", "enum": ["info", "success", "warning", "error"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "title", "message", "type", "read", "createdAt"]
+    },
+    "UserRecord": {
+      "title": "UserRecord",
+      "description": "Registered user profile linked to Firebase Auth UID and role.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "shop_owner"] },
+        "authUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "shopId", "name", "email", "role", "authUid", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted platform admin membership document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "grantedBy", "createdAt"]
+    },
+    "UniqueLoginLookup": {
+      "title": "UniqueLoginLookup",
+      "description": "Enforces unique username/mobile and resolves login email for Firebase Auth.",
+      "type": "object",
+      "properties": {
+        "authUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authUid", "shopId", "email", "createdAt"]
+    },
+    "UniqueEmailHash": {
+      "title": "UniqueEmailHash",
+      "description": "SHA-256 hash key enforcing unique registered emails without exposing raw email in path.",
+      "type": "object",
+      "properties": {
+        "authUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authUid", "shopId", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform configuration controlled by Admin.",
+      "type": "object",
+      "properties": {
+        "platformName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "defaultBwRate": { "type": "number" },
+        "defaultColorRate": { "type": "number" },
+        "allowPublicRegistration": { "type": "boolean" },
+        "supportMobile": { "type": "string", "minLength": 0, "maxLength": 15 },
+        "supportEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "maintenanceNotice": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "platformName",
+        "defaultBwRate",
+        "defaultColorRate",
+        "allowPublicRegistration",
+        "supportMobile",
+        "supportEmail",
+        "maintenanceNotice",
+        "updatedBy",
+        "updatedAt"
       ]
     }
   },
   "firestore": {
     "/shops/{shopId}": {
       "schema": { "$ref": "#/entities/ShopPublicDoc" },
-      "description": "Per-shop public branding, rates, and UPI ID readable via QR scan and editable only by the shop owner (shopId == uid)."
+      "description": "Per-shop public settings and registration profile; list restricted to Admin."
     },
     "/shops/{shopId}/private/security": {
       "schema": { "$ref": "#/entities/ShopPrivateConfig" },
-      "description": "Per-shop private owner PIN hash readable and writable only by the shop owner."
+      "description": "Per-shop private owner PIN hash."
     },
     "/shops/{shopId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/PrintOrder" },
-      "description": "Per-shop isolated print order queue; customers create orders for the scanned shopId, only that shop's owner reads, updates, and deletes."
+      "description": "Per-shop isolated print order queue."
+    },
+    "/shops/{shopId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/ShopNotification" },
+      "description": "Notifications sent to a shop owner."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserRecord" },
+      "description": "User records and roles; list restricted to Admin."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin role documents."
+    },
+    "/usernames/{usernameKey}": {
+      "schema": { "$ref": "#/entities/UniqueLoginLookup" },
+      "description": "Unique lowercase username lookup index for shop login."
+    },
+    "/mobiles/{mobileKey}": {
+      "schema": { "$ref": "#/entities/UniqueLoginLookup" },
+      "description": "Unique 10-digit mobile lookup index for shop login."
+    },
+    "/email_index/{emailHash}": {
+      "schema": { "$ref": "#/entities/UniqueEmailHash" },
+      "description": "SHA-256 email hash registry preventing duplicate shop emails."
+    },
+    "/platform_settings/config": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global platform configuration editable by Admin only."
     }
   }
 }

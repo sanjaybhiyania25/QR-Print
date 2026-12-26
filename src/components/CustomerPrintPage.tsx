@@ -67,9 +67,9 @@ export function CustomerPrintPage({
   onToggleDark,
   onNavigate,
 }: CustomerPrintPageProps) {
-  const [shopStatus, setShopStatus] = useState<'loading' | 'ready' | 'missing'>(
-    'loading',
-  );
+  const [shopStatus, setShopStatus] = useState<
+    'loading' | 'ready' | 'missing' | 'inactive'
+  >('loading');
   const [shopConfig, setShopConfig] =
     useState<ShopPublicConfig>(DEFAULT_SHOP_CONFIG);
   const [mode, setMode] = useState<PrintToolMode>('document');
@@ -119,6 +119,14 @@ export function CustomerPrintPage({
         if (cancelled) return;
         if (!res.exists) {
           setShopStatus('missing');
+          return;
+        }
+        if (
+          (res.registrationStatus && res.registrationStatus !== 'approved') ||
+          (res.accountStatus && res.accountStatus !== 'active')
+        ) {
+          setShopConfig(res.config);
+          setShopStatus('inactive');
           return;
         }
         setShopConfig(res.config);
@@ -296,14 +304,15 @@ export function CustomerPrintPage({
     );
   }
 
-  // --- Missing or Invalid Shop QR Link ---
-  if (shopStatus === 'missing') {
+  // --- Missing / Invalid / Inactive Shop QR Link ---
+  if (shopStatus === 'missing' || shopStatus === 'inactive') {
+    const isInactive = shopStatus === 'inactive';
     return (
       <div className="min-h-screen flex flex-col bg-[#f8f7f5] dark:bg-[#111317] text-stone-900 dark:text-stone-100">
         <header className="sticky top-0 z-30 h-14 border-b border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-[#191c22]/95 backdrop-blur-sm">
           <div className="max-w-5xl mx-auto px-4 h-full flex items-center justify-between gap-4">
             <span className="text-base font-bold tracking-tight">
-              Smart QR Print
+              {isInactive ? shopConfig.shopName : 'Smart QR Print'}
             </span>
             <button
               type="button"
@@ -323,10 +332,14 @@ export function CustomerPrintPage({
             </div>
             <div>
               <h1 className="text-xl font-bold text-stone-900 dark:text-stone-100">
-                दुकान का सही QR कोड स्कैन करें
+                {isInactive
+                  ? 'यह दुकान अभी सक्रिय नहीं है'
+                  : 'दुकान का सही QR कोड स्कैन करें'}
               </h1>
               <p className="text-sm text-stone-600 dark:text-stone-400 mt-2 leading-relaxed">
-                यह लिंक किसी सक्रिय प्रिंट दुकान से जुड़ा नहीं है। कृपया प्रिंट शॉप काउंटर पर लगा QR कोड अपने फ़ोन कैमरे से स्कैन करें।
+                {isInactive
+                  ? 'यह दुकान अभी एडमिन द्वारा स्वीकृत या सक्रिय नहीं है। कृपया दुकानदार से संपर्क करें।'
+                  : 'यह लिंक किसी सक्रिय प्रिंट दुकान से जुड़ा नहीं है। कृपया प्रिंट शॉप काउंटर पर लगा QR कोड अपने फ़ोन कैमरे से स्कैन करें।'}
               </p>
             </div>
             <button

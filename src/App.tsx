@@ -1,18 +1,34 @@
 import {useEffect, useState} from 'react';
 import {onAuthStateChanged, type User} from 'firebase/auth';
+import {AdminPanel} from './components/AdminPanel';
 import {CustomerPrintPage} from './components/CustomerPrintPage';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {ShopDashboard} from './components/ShopDashboard';
+import {ShopOwnerLoginPage} from './components/ShopOwnerLoginPage';
+import {ShopRegisterPage} from './components/ShopRegisterPage';
+import {checkIsCurrentUserAdmin} from './lib/adminService';
 import {auth, testConnection} from './lib/firebase';
 
 const THEME_KEY = 'sqp_theme_dark';
 
 type AppRoute =
   | {page: 'dashboard'}
+  | {page: 'admin'}
+  | {page: 'login'}
+  | {page: 'register'}
   | {page: 'print'; shopId: string};
 
 function parseRoute(pathname: string, search: string): AppRoute {
   const trimmed = pathname.replace(/\/+$/, '') || '/';
+  if (trimmed === '/admin') {
+    return {page: 'admin'};
+  }
+  if (trimmed === '/login' || trimmed === '/shop-login') {
+    return {page: 'login'};
+  }
+  if (trimmed === '/register') {
+    return {page: 'register'};
+  }
   if (trimmed === '/print') {
     const params = new URLSearchParams(search);
     const queryShop = (params.get('shop') || '').trim();
@@ -37,6 +53,7 @@ export default function App() {
   );
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isAdminUser, setIsAdminUser] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(THEME_KEY);
@@ -64,6 +81,13 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+      if (firebaseUser) {
+        checkIsCurrentUserAdmin()
+          .then((ok) => setIsAdminUser(ok))
+          .catch(() => setIsAdminUser(false));
+      } else {
+        setIsAdminUser(false);
+      }
     });
     return unsub;
   }, []);
@@ -99,12 +123,34 @@ export default function App() {
               onToggleDark={() => setDarkMode((d) => !d)}
               onNavigate={navigate}
             />
+          ) : route.page === 'admin' ? (
+            <AdminPanel
+              user={user}
+              authReady={authReady}
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode((d) => !d)}
+              onNavigate={navigate}
+            />
+          ) : route.page === 'login' ? (
+            <ShopOwnerLoginPage
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode((d) => !d)}
+              onNavigate={navigate}
+            />
+          ) : route.page === 'register' ? (
+            <ShopRegisterPage
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode((d) => !d)}
+              onNavigate={navigate}
+            />
           ) : (
             <ShopDashboard
               user={user}
               authReady={authReady}
               darkMode={darkMode}
+              isAdminUser={isAdminUser}
               onToggleDark={() => setDarkMode((d) => !d)}
+              onNavigate={navigate}
             />
           )}
         </div>
