@@ -645,13 +645,18 @@ export async function setShopAccountStatus(
 export async function deleteShopByAdmin(shop: ShopRecord): Promise<void> {
   const batch = writeBatch(db);
   batch.delete(doc(db, 'shops', shop.shopId));
-  if (shop.username) {
-    batch.delete(doc(db, 'usernames', normalizeUsername(shop.username)));
+  if (auth.currentUser && shop.shopId !== auth.currentUser.uid) {
+    batch.delete(doc(db, 'users', shop.shopId));
   }
-  if (shop.mobile && shop.mobile.length === 10) {
-    batch.delete(doc(db, 'mobiles', shop.mobile));
+  const cleanUsername = shop.username ? normalizeUsername(shop.username) : '';
+  if (/^[a-z0-9._-]{3,32}$/.test(cleanUsername)) {
+    batch.delete(doc(db, 'usernames', cleanUsername));
   }
-  if (shop.email) {
+  const cleanMobile = shop.mobile ? normalizeMobile(shop.mobile) : '';
+  if (/^[0-9]{10}$/.test(cleanMobile)) {
+    batch.delete(doc(db, 'mobiles', cleanMobile));
+  }
+  if (shop.email && shop.email.trim()) {
     const emailHash = await hashEmailKey(shop.email);
     batch.delete(doc(db, 'email_index', emailHash));
   }

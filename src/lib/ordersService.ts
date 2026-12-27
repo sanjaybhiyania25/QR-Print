@@ -290,7 +290,7 @@ export async function saveShopSettings(
   }
 }
 
-type UploadBackendMode = 'express' | 'netlify' | 'firebase';
+type UploadBackendMode = 'express' | 'firebase';
 
 let detectedBackend: UploadBackendMode | null = null;
 
@@ -316,6 +316,7 @@ async function detectUploadBackend(): Promise<UploadBackendMode> {
   try {
     const res = await fetch('/api/health', {method: 'GET', cache: 'no-store'});
     const contentType = res.headers.get('content-type') || '';
+    // On Vercel (static SPA) /api/health returns index.html or fails, so fall back to Firebase Storage
     if (!res.ok || !contentType.includes('application/json')) {
       detectedBackend = 'firebase';
       return 'firebase';
@@ -324,10 +325,6 @@ async function detectUploadBackend(): Promise<UploadBackendMode> {
     if (data.ok && data.backend === 'express') {
       detectedBackend = 'express';
       return 'express';
-    }
-    if (data.ok && data.backend === 'netlify') {
-      detectedBackend = 'netlify';
-      return 'netlify';
     }
     detectedBackend = 'firebase';
     return 'firebase';
@@ -391,82 +388,6 @@ function uploadViaDirectApi(
 
     xhr.send(formData);
   });
-}
-
-async function uploadViaChunkedNetlify(
-  shopId: string,
-  file: File,
-  mimeType: UploadResult['mimeType'],
-  onProgress?: (percent: number) => void,
-): Promise<UploadResult> {
-  const CHUNK_SIZE = 2.5 * 1024 * 1024; // 2.5 MB safely below Netlify 6 MB limit
-  const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
-
-  const initRes = await fetch('/api/upload-init', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      shopId,
-      fileName: file.name,
-      mimeType,
-      size: file.size,
-      totalChunks,
-    }),
-  });
-
-  if (!initRes.ok) {
-    const errBody = (await initRes.json().catch(() => ({}))) as {error?: string};
-    throw new Error(errBody.error || 'फ़ाइल अपलोड शुरू करने में समस्या आई।');
-  }
-
-  const initData = (await initRes.json()) as {
-    fileId: string;
-    token: string;
-  };
-
-  for (let idx = 0; idx < totalChunks; idx++) {
-    const start = idx * CHUNK_SIZE;
-    const end = Math.min(file.size, start + CHUNK_SIZE);
-    const slice = file.slice(start, end);
-
-    const chunkRes = await fetch(
-      `/api/upload-chunk?fileId=${encodeURIComponent(initData.fileId)}&token=${encodeURIComponent(initData.token)}&index=${idx}`,
-      {
-        method: 'POST',
-        headers: {'Content-Type': 'application/octet-stream'},
-        body: slice,
-      },
-    );
-
-    if (!chunkRes.ok) {
-      const errBody = (await chunkRes.json().catch(() => ({}))) as {
-        error?: string;
-      };
-      throw new Error(errBody.error || 'फ़ाइल अपलोड के दौरान त्रुटि हुई।');
-    }
-
-    onProgress?.(Math.min(95, Math.round(((idx + 1) / totalChunks) * 95)));
-  }
-
-  const completeRes = await fetch('/api/upload-complete', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      fileId: initData.fileId,
-      token: initData.token,
-    }),
-  });
-
-  if (!completeRes.ok) {
-    const errBody = (await completeRes.json().catch(() => ({}))) as {
-      error?: string;
-    };
-    throw new Error(errBody.error || 'फ़ाइल अपलोड पूरा करने में त्रुटि हुई।');
-  }
-
-  const result = (await completeRes.json()) as UploadResult;
-  onProgress?.(100);
-  return result;
 }
 
 function uploadViaFirebaseStorage(
@@ -540,13 +461,6 @@ export async function uploadCustomerFile(
   const backend = await detectUploadBackend();
   if (backend === 'express') {
     return uploadViaDirectApi(shopId, file, onProgress);
-  }
-  if (backend === 'netlify') {
-    const DIRECT_LIMIT_BYTES = 3.5 * 1024 * 1024;
-    if (file.size <= DIRECT_LIMIT_BYTES) {
-      return uploadViaDirectApi(shopId, file, onProgress);
-    }
-    return uploadViaChunkedNetlify(shopId, file, mimeType, onProgress);
   }
   return uploadViaFirebaseStorage(shopId, file, mimeType, onProgress);
 }
@@ -684,9 +598,9 @@ export async function cleanupExpiredUnprintedOrders(
   const now = Date.now();
   let cleaned = 0;
 
-  // Trigger server-side/Netlify Blobs sweep when API backend is active
+  // Trigger server-side sweep when the Express API backend is active (Vercel uses Firebase Storage)
   const backend = await detectUploadBackend();
-  if (backend === 'express' || backend === 'netlify') {
+  if (backend === 'express') {
     try {
       const idToken = await auth.currentUser.getIdToken();
       await fetch('/api/files/cleanup', {
