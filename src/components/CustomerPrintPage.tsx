@@ -17,6 +17,7 @@ import {
   Smartphone,
   Sparkles,
   Sun,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {getFriendlyHindiError} from '../lib/firebase';
@@ -50,15 +51,31 @@ interface CustomerPrintPageProps {
 
 type PrintToolMode = 'document' | 'id-maker';
 
-interface SubmittedReceipt {
+const MAX_MULTI_FILES = 10;
+
+interface SelectedDocItem {
+  id: string;
+  file: File;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
+  pages: number;
+  processedImg: ProcessedImageResult | null;
+  processing: boolean;
+}
+
+interface SubmittedReceiptItem {
   orderNumber: string;
-  name: string;
   fileName: string;
   pages: number;
+  total: number;
+}
+
+interface SubmittedReceipt {
+  name: string;
   copies: number;
   color: boolean;
   total: number;
   payMethod: PaymentMethod;
+  items: SubmittedReceiptItem[];
 }
 
 export function CustomerPrintPage({
@@ -76,12 +93,9 @@ export function CustomerPrintPage({
 
   // Form fields
   const [customerName, setCustomerName] = useState('');
-  const [rawFile, setRawFile] = useState<File | null>(null);
+  const [selectedDocs, setSelectedDocs] = useState<SelectedDocItem[]>([]);
+  const [previewDocId, setPreviewDocId] = useState<string | null>(null);
   const [autoEnhance, setAutoEnhance] = useState(false);
-  const [processedImg, setProcessedImg] = useState<ProcessedImageResult | null>(
-    null,
-  );
-  const [processingImg, setProcessingImg] = useState(false);
   const [compareView, setCompareView] = useState<'after' | 'before' | 'split'>(
     'split',
   );
@@ -101,8 +115,11 @@ export function CustomerPrintPage({
   // Submission state
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadLabel, setUploadLabel] = useState('');
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState<SubmittedReceipt | null>(null);
+
+  const enhanceRunRef = React.useRef(0);
 
   // Fetch this specific shop's rates & UPI config from Firestore (/shops/{shopId})
   useEffect(() => {
@@ -144,45 +161,69 @@ export function CustomerPrintPage({
     };
   }, [shopId]);
 
-  // Process image (4G compression + optional Auto Enhance) whenever image or toggle changes
+  // Re-process all selected image files whenever Auto Enhance toggle changes
   useEffect(() => {
-    if (!rawFile || !rawFile.type.startsWith('image/')) {
-      setProcessedImg(null);
-      return;
-    }
+    const imageItems = selectedDocs.filter((d) =>
+      d.mimeType.startsWith('image/'),
+    );
+    if (imageItems.length === 0) return;
 
-    let cancelled = false;
-    setProcessingImg(true);
-    setError('');
+    const runId = ++enhanceRunRef.current;
+    setSelectedDocs((prev) =>
+      prev.map((d) =>
+        d.mimeType.startsWith('image/') ? {...d, processing: true} : d,
+      ),
+    );
 
-    processImageForPrint(rawFile, autoEnhance)
-      .then((res) => {
-        if (!cancelled) {
-          setProcessedImg(res);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : 'फ़ोटो प्रोसेस करने में त्रुटि हुई।',
+    imageItems.forEach((item) => {
+      processImageForPrint(item.file, autoEnhance)
+        .then((res) => {
+          if (enhanceRunRef.current !== runId) return;
+          setSelectedDocs((prev) =>
+            prev.map((d) =>
+              d.id === item.id ? {...d, processedImg: res, processing: false} : d,
+            ),
           );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setProcessingImg(false);
-      });
+        })
+        .catch(() => {
+          if (enhanceRunRef.current !== runId) return;
+          setSelectedDocs((prev) =>
+            prev.map((d) =>
+              d.id === item.id ? {...d, processing: false} : d,
+            ),
+          );
+        });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoEnhance]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [rawFile, autoEnhance]);
+  const anyProcessingImg = useMemo(
+    () => mode === 'document' && selectedDocs.some((d) => d.processing),
+    [mode, selectedDocs],
+  );
+
+  const hasAnyImage = useMemo(
+    () => selectedDocs.some((d) => d.mimeType.startsWith('image/')),
+    [selectedDocs],
+  );
+
+  const activePreviewDoc = useMemo(() => {
+    const images = selectedDocs.filter((d) => d.mimeType.startsWith('image/'));
+    if (images.length === 0) return null;
+    return images.find((d) => d.id === previewDocId) ?? images[0];
+  }, [selectedDocs, previewDocId]);
+
+  const isMultiFileDoc = mode === 'document' && selectedDocs.length > 1;
+  const effectiveTotalPages = useMemo(() => {
+    if (mode === 'id-maker') return pages;
+    if (selectedDocs.length === 0) return pages;
+    return selectedDocs.reduce((sum, item) => sum + item.pages, 0);
+  }, [mode, selectedDocs, pages]);
 
   const activeRate = color ? shopConfig.colorRate : shopConfig.bwRate;
   const totalAmount = useMemo(() => {
-    return Math.max(1, pages * copies * activeRate);
-  }, [pages, copies, activeRate]);
+    return Math.max(1, effectiveTotalPages * copies * activeRate);
+  }, [effectiveTotalPages, copies, activeRate]);
 
   const upiLink = useMemo(() => {
     if (!shopConfig.upiId.trim()) return '';
@@ -196,31 +237,98 @@ export function CustomerPrintPage({
     return `upi://pay?${params.toString()}`;
   }, [shopConfig.upiId, shopConfig.shopName, totalAmount]);
 
-  const activeFileToUpload: File | null = useMemo(() => {
-    if (mode === 'id-maker') {
-      return idSheetFile;
-    }
-    if (!rawFile) return null;
-    if (rawFile.type.startsWith('image/')) {
-      return processedImg?.file ?? rawFile;
-    }
-    return rawFile;
-  }, [mode, idSheetFile, rawFile, processedImg]);
-
-  const handleSelectDocument = (file: File) => {
+  const handleSelectDocuments = (fileList: FileList | File[]) => {
     setError('');
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setError('फ़ाइल 20 MB से बड़ी है। कृपया 20 MB से छोटी फ़ाइल चुनें।');
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+
+    const remainingSlots = MAX_MULTI_FILES - selectedDocs.length;
+    if (remainingSlots <= 0) {
+      setError(`एक बार में अधिकतम ${MAX_MULTI_FILES} फ़ाइलें ही चुनी जा सकती हैं।`);
       return;
     }
-    const normalizedMime = normalizeUploadMime(file);
-    if (!normalizedMime) {
-      setError('कृपया केवल JPG, PNG, WebP फ़ोटो या PDF फ़ाइल चुनें।');
-      return;
+
+    const warnings: string[] = [];
+    const newItems: SelectedDocItem[] = [];
+
+    for (const file of incoming) {
+      if (newItems.length >= remainingSlots) {
+        warnings.push(`अधिकतम ${MAX_MULTI_FILES} फ़ाइलें — बाकी फ़ाइलें छोड़ दी गईं।`);
+        break;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        warnings.push(`"${file.name}" 20 MB से बड़ी है।`);
+        continue;
+      }
+      const normalizedMime = normalizeUploadMime(file);
+      if (!normalizedMime) {
+        warnings.push(`"${file.name}" मान्य फ़ाइल (JPG/PNG/WebP/PDF) नहीं है।`);
+        continue;
+      }
+      newItems.push({
+        id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        mimeType: normalizedMime,
+        pages: 1,
+        processedImg: null,
+        processing: normalizedMime.startsWith('image/'),
+      });
     }
-    setRawFile(file);
-    if (normalizedMime.startsWith('image/')) {
-      setPages(1);
+
+    if (warnings.length > 0) {
+      setError(warnings.slice(0, 2).join(' '));
+    }
+
+    if (newItems.length === 0) return;
+
+    setSelectedDocs((prev) => [...prev, ...newItems]);
+    const firstNewImage = newItems.find((i) => i.mimeType.startsWith('image/'));
+    if (firstNewImage && !previewDocId) {
+      setPreviewDocId(firstNewImage.id);
+    }
+
+    const currentEnhance = autoEnhance;
+    const runId = enhanceRunRef.current;
+    newItems.forEach((item) => {
+      if (!item.mimeType.startsWith('image/')) return;
+      processImageForPrint(item.file, currentEnhance)
+        .then((res) => {
+          if (enhanceRunRef.current !== runId) return;
+          setSelectedDocs((prev) =>
+            prev.map((d) =>
+              d.id === item.id ? {...d, processedImg: res, processing: false} : d,
+            ),
+          );
+        })
+        .catch(() => {
+          if (enhanceRunRef.current !== runId) return;
+          setSelectedDocs((prev) =>
+            prev.map((d) =>
+              d.id === item.id ? {...d, processing: false} : d,
+            ),
+          );
+        });
+    });
+  };
+
+  const handleRemoveDoc = (id: string) => {
+    setSelectedDocs((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      if (previewDocId === id) {
+        const nextImg = next.find((d) => d.mimeType.startsWith('image/'));
+        setPreviewDocId(nextImg?.id ?? null);
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateDocPages = (id: string, nextPages: number) => {
+    const clamped = Math.min(500, Math.max(1, nextPages || 1));
+    setSelectedDocs((prev) =>
+      prev.map((d) => (d.id === id ? {...d, pages: clamped} : d)),
+    );
+    if (selectedDocs.length === 1) {
+      setPages(clamped);
     }
   };
 
@@ -234,59 +342,137 @@ export function CustomerPrintPage({
       return;
     }
 
-    if (!activeFileToUpload) {
-      setError(
-        mode === 'id-maker'
-          ? 'कृपया पहले "प्रिंट-रेडी A4 ID शीट तैयार करें" बटन दबाएँ।'
-          : 'कृपया प्रिंट करने के लिए फ़ोटो या PDF फ़ाइल चुनें।',
-      );
+    if (mode === 'id-maker') {
+      if (!idSheetFile) {
+        setError('कृपया पहले "प्रिंट-रेडी A4 ID शीट तैयार करें" बटन दबाएँ।');
+        return;
+      }
+      setSubmitting(true);
+      setUploadProgress(5);
+      setUploadLabel('ID शीट अपलोड हो रही है...');
+      try {
+        const uploaded = await uploadCustomerFile(shopId, idSheetFile, (pct) =>
+          setUploadProgress(pct),
+        );
+        const itemTotal = Math.max(1, pages * copies * activeRate);
+        const {orderNumber} = await submitPrintOrder(shopId, {
+          name: cleanName,
+          upload: uploaded,
+          pages,
+          copies,
+          color,
+          total: itemTotal,
+          payMethod,
+        });
+        setReceipt({
+          name: cleanName,
+          copies,
+          color,
+          total: itemTotal,
+          payMethod,
+          items: [
+            {orderNumber, fileName: uploaded.fileName, pages, total: itemTotal},
+          ],
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error && /[\u0900-\u097F]/.test(err.message)
+            ? err.message
+            : getFriendlyHindiError(err),
+        );
+      } finally {
+        setSubmitting(false);
+        setUploadProgress(0);
+        setUploadLabel('');
+      }
+      return;
+    }
+
+    if (selectedDocs.length === 0) {
+      setError('कृपया प्रिंट करने के लिए एक या अधिक फ़ोटो या PDF फ़ाइल चुनें।');
       return;
     }
 
     setSubmitting(true);
-    setUploadProgress(5);
-    try {
-      const uploaded = await uploadCustomerFile(
-        shopId,
-        activeFileToUpload,
-        (pct) => setUploadProgress(pct),
-      );
-      const {orderNumber} = await submitPrintOrder(shopId, {
-        name: cleanName,
-        upload: uploaded,
-        pages,
-        copies,
-        color,
-        total: totalAmount,
-        payMethod,
-      });
+    setUploadProgress(2);
+    const totalFiles = selectedDocs.length;
+    const submittedItems: SubmittedReceiptItem[] = [];
+    const submittedIds = new Set<string>();
 
+    try {
+      for (let i = 0; i < totalFiles; i++) {
+        const item = selectedDocs[i];
+        const fileToUpload = item.processedImg?.file ?? item.file;
+        setUploadLabel(
+          totalFiles > 1
+            ? `फ़ाइल ${i + 1} / ${totalFiles} अपलोड हो रही है...`
+            : 'फ़ाइल अपलोड हो रही है...',
+        );
+
+        const uploaded = await uploadCustomerFile(
+          shopId,
+          fileToUpload,
+          (pct) => {
+            const overall = Math.round(((i + pct / 100) / totalFiles) * 100);
+            setUploadProgress(Math.min(99, Math.max(2, overall)));
+          },
+        );
+
+        const itemPages = item.pages;
+        const itemTotal = Math.max(1, itemPages * copies * activeRate);
+        const {orderNumber} = await submitPrintOrder(shopId, {
+          name: cleanName,
+          upload: uploaded,
+          pages: itemPages,
+          copies,
+          color,
+          total: itemTotal,
+          payMethod,
+        });
+
+        submittedIds.add(item.id);
+        submittedItems.push({
+          orderNumber,
+          fileName: uploaded.fileName,
+          pages: itemPages,
+          total: itemTotal,
+        });
+      }
+
+      setUploadProgress(100);
+      const grandTotal = submittedItems.reduce((sum, it) => sum + it.total, 0);
       setReceipt({
-        orderNumber,
         name: cleanName,
-        fileName: uploaded.fileName,
-        pages,
         copies,
         color,
-        total: totalAmount,
+        total: grandTotal,
         payMethod,
+        items: submittedItems,
       });
     } catch (err) {
-      setError(
+      if (submittedIds.size > 0) {
+        setSelectedDocs((prev) => prev.filter((d) => !submittedIds.has(d.id)));
+      }
+      const msg =
         err instanceof Error && /[\u0900-\u097F]/.test(err.message)
           ? err.message
-          : getFriendlyHindiError(err),
+          : getFriendlyHindiError(err);
+      setError(
+        submittedIds.size > 0
+          ? `${submittedIds.size} फ़ाइलें भेजी जा चुकी हैं, पर आगे समस्या आई: ${msg}`
+          : msg,
       );
     } finally {
       setSubmitting(false);
       setUploadProgress(0);
+      setUploadLabel('');
     }
   };
 
   const handleStartNewOrder = () => {
     setReceipt(null);
-    setRawFile(null);
-    setProcessedImg(null);
+    setSelectedDocs([]);
+    setPreviewDocId(null);
     setIdSheetFile(null);
     setIdSheetPreviewUrl(null);
     setPages(1);
@@ -391,12 +577,42 @@ export function CustomerPrintPage({
             </div>
 
             <div className="py-5 px-4 rounded-2xl bg-orange-50 dark:bg-[#f26b1d]/10 border border-orange-200 dark:border-[#f26b1d]/30">
-              <div className="text-xs font-semibold text-stone-600 dark:text-stone-300">
-                आपका ऑर्डर नंबर
-              </div>
-              <div className="text-3xl sm:text-4xl font-bold font-mono tracking-wider text-[#f26b1d] tabular-nums mt-1">
-                {receipt.orderNumber}
-              </div>
+              {receipt.items.length === 1 ? (
+                <>
+                  <div className="text-xs font-semibold text-stone-600 dark:text-stone-300">
+                    आपका ऑर्डर नंबर
+                  </div>
+                  <div className="text-3xl sm:text-4xl font-bold font-mono tracking-wider text-[#f26b1d] tabular-nums mt-1">
+                    {receipt.items[0].orderNumber}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-xs font-semibold text-stone-600 dark:text-stone-300 mb-2">
+                    आपके {receipt.items.length} ऑर्डर नंबर
+                  </div>
+                  <div className="space-y-1.5 text-left max-h-48 overflow-y-auto">
+                    {receipt.items.map((item) => (
+                      <div
+                        key={item.orderNumber + item.fileName}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#191c22] border border-orange-200/70 dark:border-[#f26b1d]/20 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-[#f26b1d]">
+                            {item.orderNumber}
+                          </div>
+                          <div className="text-stone-500 dark:text-stone-400 truncate">
+                            {item.fileName} ({item.pages} पेज)
+                          </div>
+                        </div>
+                        <span className="font-mono font-semibold tabular-nums shrink-0">
+                          ₹{item.total}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Order Summary */}
@@ -406,15 +622,20 @@ export function CustomerPrintPage({
                 <span className="font-semibold">{receipt.name}</span>
               </div>
               <div className="flex justify-between gap-4 px-4 py-3">
-                <span className="text-stone-500 dark:text-stone-400">फ़ाइल</span>
+                <span className="text-stone-500 dark:text-stone-400">
+                  {receipt.items.length > 1 ? 'कुल फ़ाइलें' : 'फ़ाइल'}
+                </span>
                 <span className="font-semibold truncate max-w-[60%]">
-                  {receipt.fileName}
+                  {receipt.items.length > 1
+                    ? `${receipt.items.length} फ़ाइलें`
+                    : receipt.items[0]?.fileName}
                 </span>
               </div>
               <div className="flex justify-between gap-4 px-4 py-3">
                 <span className="text-stone-500 dark:text-stone-400">विवरण</span>
                 <span className="font-semibold tabular-nums">
-                  {receipt.pages} पेज × {receipt.copies} कॉपी ·{' '}
+                  {receipt.items.reduce((s, it) => s + it.pages, 0)} पेज ×{' '}
+                  {receipt.copies} कॉपी ·{' '}
                   {receipt.color ? 'रंगीन' : 'ब्लैक एंड व्हाइट'}
                 </span>
               </div>
@@ -568,25 +789,25 @@ export function CustomerPrintPage({
 
               {mode === 'document' ? (
                 <div className="space-y-4">
-                  {!rawFile ? (
+                  {selectedDocs.length === 0 ? (
                     <label className="flex flex-col items-center justify-center gap-3 p-7 rounded-2xl border-2 border-dashed border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-[#111317] hover:border-[#f26b1d] cursor-pointer transition-colors text-center min-h-[168px]">
                       <div className="w-14 h-14 rounded-2xl bg-[#f26b1d]/10 text-[#f26b1d] flex items-center justify-center">
                         <Upload className="w-7 h-7" />
                       </div>
                       <div>
                         <div className="text-base font-bold text-stone-900 dark:text-stone-100">
-                          फ़ोटो या PDF अपलोड करने के लिए टैप करें
+                          एक या अधिक फ़ोटो / PDF चुनने के लिए टैप करें
                         </div>
                         <div className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-                          JPG, PNG, WebP या PDF · अधिकतम साइज़ 20 MB
+                          JPG, PNG, WebP या PDF · एक साथ अधिकतम {MAX_MULTI_FILES} फ़ाइलें (20 MB/फ़ाइल)
                         </div>
                       </div>
                       <input
                         type="file"
+                        multiple
                         accept="image/jpeg,image/png,image/webp,application/pdf"
                         onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) handleSelectDocument(f);
+                          if (e.target.files) handleSelectDocuments(e.target.files);
                           e.target.value = '';
                         }}
                         className="hidden"
@@ -594,47 +815,143 @@ export function CustomerPrintPage({
                     </label>
                   ) : (
                     <div className="space-y-4">
-                      {/* File Header Row */}
-                      <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-stone-50 dark:bg-[#111317] border border-stone-200 dark:border-stone-800">
-                        <div className="flex items-center gap-3 min-w-0">
-                          {rawFile.type === 'application/pdf' ? (
-                            <FileText className="w-6 h-6 text-red-500 shrink-0" />
-                          ) : (
-                            <ImageIcon className="w-6 h-6 text-[#f26b1d] shrink-0" />
+                      {/* Header bar with Add More & Clear All */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-stone-600 dark:text-stone-400 tabular-nums">
+                          चयनित फ़ाइलें: {selectedDocs.length} / {MAX_MULTI_FILES}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {selectedDocs.length < MAX_MULTI_FILES && (
+                            <label className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-[#f26b1d]/10 text-[#f26b1d] hover:bg-[#f26b1d]/20 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap">
+                              <Plus className="w-3.5 h-3.5" />
+                              और फ़ाइलें जोड़ें
+                              <input
+                                type="file"
+                                multiple
+                                accept="image/jpeg,image/png,image/webp,application/pdf"
+                                onChange={(e) => {
+                                  if (e.target.files) handleSelectDocuments(e.target.files);
+                                  e.target.value = '';
+                                }}
+                                className="hidden"
+                              />
+                            </label>
                           )}
-                          <div className="min-w-0">
-                            <div className="text-sm font-bold truncate">
-                              {rawFile.name}
-                            </div>
-                            <div className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-                              {processedImg ? (
-                                <>
-                                  4G कम्प्रेशन: {formatBytesHindi(processedImg.originalBytes)} →{' '}
-                                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                    {formatBytesHindi(processedImg.compressedBytes)}
-                                  </span>
-                                </>
-                              ) : (
-                                formatBytesHindi(rawFile.size)
-                              )}
-                            </div>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedDocs([]);
+                              setPreviewDocId(null);
+                              setPages(1);
+                            }}
+                            className="px-3 h-9 rounded-lg border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 whitespace-nowrap"
+                          >
+                            सब हटाएँ
+                          </button>
                         </div>
+                      </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRawFile(null);
-                            setProcessedImg(null);
-                          }}
-                          className="px-3 h-9 rounded-lg border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 whitespace-nowrap shrink-0"
-                        >
-                          बदलें
-                        </button>
+                      {/* Selected Files List */}
+                      <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-0.5">
+                        {selectedDocs.map((item) => {
+                          const isPdf = item.mimeType === 'application/pdf';
+                          const isSelectedPreview =
+                            !isPdf && activePreviewDoc?.id === item.id;
+                          return (
+                            <div
+                              key={item.id}
+                              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl border transition-colors ${
+                                isSelectedPreview
+                                  ? 'border-[#f26b1d] bg-orange-50/40 dark:bg-[#f26b1d]/5'
+                                  : 'border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#111317]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isPdf) setPreviewDocId(item.id);
+                                }}
+                                className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                              >
+                                {isPdf ? (
+                                  <FileText className="w-6 h-6 text-red-500 shrink-0" />
+                                ) : item.processedImg ? (
+                                  <img
+                                    src={item.processedImg.processedPreviewUrl}
+                                    alt={item.file.name}
+                                    className="w-10 h-10 rounded-lg object-cover border border-stone-200 dark:border-stone-700 bg-white shrink-0"
+                                  />
+                                ) : (
+                                  <ImageIcon className="w-6 h-6 text-[#f26b1d] shrink-0" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold truncate">
+                                    {item.file.name}
+                                  </div>
+                                  <div className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                                    {item.processing ? (
+                                      'प्रोसेस हो रही है...'
+                                    ) : item.processedImg ? (
+                                      <>
+                                        {formatBytesHindi(item.processedImg.originalBytes)} →{' '}
+                                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                          {formatBytesHindi(item.processedImg.compressedBytes)}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      formatBytesHindi(item.file.size)
+                                    )}
+                                  </div>
+                                </div>
+                              </button>
+
+                              <div className="flex items-center justify-end gap-2 shrink-0">
+                                {/* Per-file page stepper (especially helpful for PDFs) */}
+                                {isPdf && (
+                                  <div className="flex items-center rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191c22] overflow-hidden">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateDocPages(item.id, item.pages - 1)
+                                      }
+                                      className="w-8 h-8 flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
+                                      aria-label="पेज घटाएँ"
+                                    >
+                                      <Minus className="w-3.5 h-3.5" />
+                                    </button>
+                                    <span className="px-2 text-xs font-mono font-bold tabular-nums whitespace-nowrap">
+                                      {item.pages} पेज
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateDocPages(item.id, item.pages + 1)
+                                      }
+                                      className="w-8 h-8 flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
+                                      aria-label="पेज बढ़ाएँ"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveDoc(item.id)}
+                                  className="w-8 h-8 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center shrink-0"
+                                  aria-label={`${item.file.name} हटाएँ`}
+                                  title="हटाएँ"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
 
                       {/* Image Auto Enhance Toggle + Before/After Preview */}
-                      {rawFile.type.startsWith('image/') && (
+                      {hasAnyImage && (
                         <div className="space-y-3">
                           <label className="flex items-center justify-between gap-4 p-4 rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#111317] cursor-pointer">
                             <div className="flex items-center gap-3">
@@ -644,7 +961,7 @@ export function CustomerPrintPage({
                                   ऑटो एन्हांस (Auto Enhance)
                                 </div>
                                 <div className="text-xs text-stone-500 dark:text-stone-400">
-                                  चमक, कॉन्ट्रास्ट और शार्पनेस बढ़ाकर प्रिंट साफ़ करें
+                                  सभी चयनित फ़ोटो की चमक, कॉन्ट्रास्ट और शार्पनेस बढ़ाएँ
                                 </div>
                               </div>
                             </div>
@@ -656,18 +973,18 @@ export function CustomerPrintPage({
                             />
                           </label>
 
-                          {processingImg ? (
+                          {activePreviewDoc?.processing ? (
                             <div className="h-52 rounded-xl bg-stone-100 dark:bg-[#111317] flex items-center justify-center text-sm text-stone-500">
                               फ़ोटो एन्हांस और कम्प्रैस हो रही है...
                             </div>
-                          ) : processedImg ? (
+                          ) : activePreviewDoc?.processedImg ? (
                             <div className="space-y-2.5">
                               {autoEnhance && (
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-semibold text-stone-500 dark:text-stone-400">
-                                    पहले / बाद में प्रीव्यू
+                                  <span className="text-xs font-semibold text-stone-500 dark:text-stone-400 truncate">
+                                    पहले / बाद में प्रीव्यू: {activePreviewDoc.file.name}
                                   </span>
-                                  <div className="inline-flex gap-1 p-0.5 rounded-lg bg-stone-100 dark:bg-[#111317]">
+                                  <div className="inline-flex gap-1 p-0.5 rounded-lg bg-stone-100 dark:bg-[#111317] shrink-0">
                                     {(
                                       [
                                         {id: 'split', label: 'दोनों देखें'},
@@ -699,7 +1016,7 @@ export function CustomerPrintPage({
                                       पहले (असली)
                                     </div>
                                     <img
-                                      src={processedImg.originalPreviewUrl}
+                                      src={activePreviewDoc.processedImg.originalPreviewUrl}
                                       alt="असली फ़ोटो"
                                       referrerPolicy="no-referrer"
                                       className="w-full h-52 object-contain rounded-xl border border-stone-200 dark:border-stone-800 bg-white"
@@ -710,7 +1027,7 @@ export function CustomerPrintPage({
                                       बाद में (ऑटो एन्हांस)
                                     </div>
                                     <img
-                                      src={processedImg.processedPreviewUrl}
+                                      src={activePreviewDoc.processedImg.processedPreviewUrl}
                                       alt="एन्हांस की गई फ़ोटो"
                                       referrerPolicy="no-referrer"
                                       className="w-full h-52 object-contain rounded-xl border-2 border-[#f26b1d] bg-white"
@@ -722,8 +1039,8 @@ export function CustomerPrintPage({
                                   <img
                                     src={
                                       autoEnhance && compareView === 'before'
-                                        ? processedImg.originalPreviewUrl
-                                        : processedImg.processedPreviewUrl
+                                        ? activePreviewDoc.processedImg.originalPreviewUrl
+                                        : activePreviewDoc.processedImg.processedPreviewUrl
                                     }
                                     alt="दस्तावेज़ प्रीव्यू"
                                     referrerPolicy="no-referrer"
@@ -736,9 +1053,9 @@ export function CustomerPrintPage({
                         </div>
                       )}
 
-                      {rawFile.type === 'application/pdf' && (
-                        <div className="p-4 rounded-xl bg-stone-50 dark:bg-[#111317] border border-stone-200 dark:border-stone-800 text-xs text-stone-600 dark:text-stone-400">
-                          PDF दस्तावेज़ चयनित है। कृपया नीचे अपने PDF में मौजूद कुल पेजों की संख्या चुनें।
+                      {selectedDocs.some((d) => d.mimeType === 'application/pdf') && (
+                        <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-[#111317] border border-stone-200 dark:border-stone-800 text-xs text-stone-600 dark:text-stone-400">
+                          PDF दस्तावेज़ चयनित है। कृपया ऊपर फ़ाइल के सामने कुल पेजों की संख्या चुनें।
                         </div>
                       )}
                     </div>
@@ -776,13 +1093,23 @@ export function CustomerPrintPage({
                     htmlFor="pages-input"
                     className="block text-xs font-semibold text-stone-600 dark:text-stone-400 mb-1.5"
                   >
-                    पेज संख्या
+                    {isMultiFileDoc ? 'कुल पेज संख्या' : 'पेज संख्या'}
                   </label>
                   <div className="flex items-center rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-[#111317] overflow-hidden">
                     <button
                       type="button"
-                      onClick={() => setPages((p) => Math.max(1, p - 1))}
-                      className="min-w-[44px] h-11 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800"
+                      disabled={isMultiFileDoc}
+                      onClick={() => {
+                        if (mode === 'document' && selectedDocs.length === 1) {
+                          handleUpdateDocPages(
+                            selectedDocs[0].id,
+                            selectedDocs[0].pages - 1,
+                          );
+                        } else {
+                          setPages((p) => Math.max(1, p - 1));
+                        }
+                      }}
+                      className="min-w-[44px] h-11 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800 disabled:opacity-40"
                       aria-label="पेज घटाएँ"
                     >
                       <Minus className="w-4 h-4" />
@@ -792,18 +1119,35 @@ export function CustomerPrintPage({
                       type="number"
                       min={1}
                       max={500}
-                      value={pages}
-                      onChange={(e) =>
-                        setPages(
-                          Math.min(500, Math.max(1, Number(e.target.value) || 1)),
-                        )
-                      }
+                      readOnly={isMultiFileDoc}
+                      value={effectiveTotalPages}
+                      onChange={(e) => {
+                        const val = Math.min(
+                          500,
+                          Math.max(1, Number(e.target.value) || 1),
+                        );
+                        if (mode === 'document' && selectedDocs.length === 1) {
+                          handleUpdateDocPages(selectedDocs[0].id, val);
+                        } else {
+                          setPages(val);
+                        }
+                      }}
                       className="w-full h-11 text-center bg-transparent font-mono font-bold tabular-nums text-base focus:outline-none"
                     />
                     <button
                       type="button"
-                      onClick={() => setPages((p) => Math.min(500, p + 1))}
-                      className="min-w-[44px] h-11 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800"
+                      disabled={isMultiFileDoc}
+                      onClick={() => {
+                        if (mode === 'document' && selectedDocs.length === 1) {
+                          handleUpdateDocPages(
+                            selectedDocs[0].id,
+                            selectedDocs[0].pages + 1,
+                          );
+                        } else {
+                          setPages((p) => Math.min(500, p + 1));
+                        }
+                      }}
+                      className="min-w-[44px] h-11 flex items-center justify-center text-stone-700 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800 disabled:opacity-40"
                       aria-label="पेज बढ़ाएँ"
                     >
                       <Plus className="w-4 h-4" />
@@ -896,7 +1240,8 @@ export function CustomerPrintPage({
                     कुल देय राशि
                   </div>
                   <div className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-                    {pages} पेज × {copies} कॉपी × ₹{activeRate}
+                    {isMultiFileDoc ? `${selectedDocs.length} फ़ाइलें · ` : ''}
+                    {effectiveTotalPages} पेज × {copies} कॉपी × ₹{activeRate}
                   </div>
                 </div>
                 <div className="text-3xl font-bold font-mono text-[#f26b1d] tabular-nums">
@@ -979,7 +1324,7 @@ export function CustomerPrintPage({
               {submitting && uploadProgress > 0 && (
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-xs font-semibold text-stone-600 dark:text-stone-400 tabular-nums">
-                    <span>फ़ाइल अपलोड हो रही है...</span>
+                    <span>{uploadLabel || 'फ़ाइल अपलोड हो रही है...'}</span>
                     <span>{uploadProgress}%</span>
                   </div>
                   <div className="h-2 rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
@@ -993,13 +1338,15 @@ export function CustomerPrintPage({
 
               <button
                 type="submit"
-                disabled={submitting || processingImg}
+                disabled={submitting || anyProcessingImg}
                 className="w-full h-13 rounded-xl bg-[#f26b1d] hover:bg-[#dc5b10] disabled:opacity-60 text-white font-bold text-base inline-flex items-center justify-center gap-2.5 transition-colors"
               >
                 <Send className="w-5 h-5" />
                 {submitting
                   ? 'ऑर्डर भेजा जा रहा है...'
-                  : `प्रिंट ऑर्डर भेजें · ₹${totalAmount}`}
+                  : isMultiFileDoc
+                    ? `${selectedDocs.length} फ़ाइलें भेजें · ₹${totalAmount}`
+                    : `प्रिंट ऑर्डर भेजें · ₹${totalAmount}`}
               </button>
 
               <p className="text-[11px] text-stone-500 dark:text-stone-400 text-center leading-relaxed">
